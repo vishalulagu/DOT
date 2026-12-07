@@ -11,9 +11,12 @@ dependencies = [
     "httpx>=0.29.0",
     "keyring>=25.7.0",
     "platformdirs>=4.14.9",
+    "psutil>=7.2.2",
     "pydantic>=2.14.4",
     "pyside6>=6.12.1",
+    "pywin32>=312",
     "qasync>=0.28.0",
+    "send2trash>=2.2.0",
 ]
 
 [project.scripts]
@@ -29,6 +32,8 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.6",
+    "types-psutil>=7.2.2.20261206",
+    "types-pywin32>=312.0.0.20261202",
 ]
 
 [tool.pytest.ini_options]

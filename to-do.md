@@ -7,7 +7,7 @@ Use this file alongside [plan.md](plan.md). Start with Phase 1. Mark a task `[x]
 - [x] Phase 1 · Scaffold
 - [x] Phase 2 · HUD
 - [x] Phase 3 · Providers
-- [ ] Phase 4 · Agent, tools and safety
+- [x] Phase 4 · Agent, tools and safety
 - [ ] Phase 5 · Voice
 - [ ] Phase 6 · Polish and delivery
 
@@ -51,17 +51,17 @@ Use this file alongside [plan.md](plan.md). Start with Phase 1. Mark a task `[x]
 
 ## Phase 4 · Agent, tools and safety
 
-- [ ] Implement the plan/call/observe/respond loop with cancellation and a bounded call count. Register Python tool classes with name, description, JSON schema, risk and run method. Make DOT concise, honest and responsive in the user's language.
-- [ ] Implement SAFE / CONFIRM / BLOCKED, per-tool permissions, allowed directories and ask-before-every-action. Resolve paths and check the actual target. Enforce non-overridable blocks for destructive system operations and credential exfiltration across shell and desktop tools.
-- [ ] Show exact action details in approval dialogs, bind approval to one immutable call, and handle decline, timeout and STOP. Mark file contents, web pages and tool results as untrusted. Test that embedded instructions cannot authorize another action.
-- [ ] Add app open/close and file/folder/URL opening. Implement file list/read/create/move/copy/delete, with recycle-bin deletion and permission checks on source and destination.
-- [ ] Add controlled PowerShell/cmd execution and Windows adapters for system readings, volume, screenshots, clipboard, keyboard/mouse input and window management. Connect live system readings to HUD charts.
-- [ ] Implement web search/page text fetch, timers/reminders and notes. Show pending timers and tool activity in the HUD.
-- [ ] Wire visible STOP and global emergency hotkey to signal cancellation, stop running tool processes and drop queued work. Persist timestamped calls, redacted arguments, decisions and results and expose the audit viewer.
-- [ ] **Acceptance.** Open Notepad, list an allowed Downloads folder, decline a disposable file deletion and verify it survives, then approve and verify it reaches the recycle bin. Test a blocked proposal with a mock executor, an out-of-scope path, and STOP during a running tool with another action queued.
-- [ ] Complete phase closeout.
+- [x] Implement the plan/call/observe/respond loop with cancellation and a bounded call count. Register Python tool classes with name, description, JSON schema, risk and run method. Make DOT concise, honest and responsive in the user's language.
+- [x] Implement SAFE / CONFIRM / BLOCKED, per-tool permissions, allowed directories and ask-before-every-action. Resolve paths and check the actual target. Enforce non-overridable blocks for destructive system operations and credential exfiltration across shell and desktop tools.
+- [x] Show exact action details in approval dialogs, bind approval to one immutable call, and handle decline, timeout and STOP. Mark file contents, web pages and tool results as untrusted. Test that embedded instructions cannot authorize another action.
+- [x] Add app open/close and file/folder/URL opening. Implement file list/read/create/move/copy/delete, with recycle-bin deletion and permission checks on source and destination.
+- [x] Add controlled PowerShell/cmd execution and Windows adapters for system readings, volume, screenshots, clipboard, keyboard/mouse input and window management. Connect live system readings to HUD charts.
+- [x] Implement web search/page text fetch, timers/reminders and notes. Show pending timers and tool activity in the HUD.
+- [x] Wire visible STOP and global emergency hotkey to signal cancellation, stop running tool processes and drop queued work. Persist timestamped calls, redacted arguments, decisions and results and expose the audit viewer.
+- [x] **Acceptance.** Open Notepad, list an allowed Downloads folder, decline a disposable file deletion and verify it survives, then approve and verify it reaches the recycle bin. Test a blocked proposal with a mock executor, an out-of-scope path, and STOP during a running tool with another action queued.
+- [x] Complete phase closeout.
 
-**Record** — Pending. Results / evidence / issue or next action / commit: —
+**Record** — Windows, CPython 3.12.13, project .venv. Registered `Ctrl+Alt+Esc` global emergency hotkey (`RegisterHotKey` succeeded) and live `psutil` telemetry + SQLite notes/reminders/audit (`desktop.sqlite3`). Live Windows acceptance opened and closed Notepad, listed `C:\Users\VISHAL\Downloads`, declined deletion of a disposable `.txt` file (verified preserved), then approved deletion and verified it reached the Windows Recycle Bin (`Shell.Application` NameSpace 10). All 15 pytest tests (including mock-executor policy blocks, untrusted file isolation, STOP mid-tool queue discard, immutable approval binding, file tools, reminders, and web SSRF), Ruff, mypy, and both `--smoke-test` launch commands passed. Commit reference: Phase 4 commit (pending git tag `phase-4-agent-tools`). Continuing to Phase 5.
 
 ## Phase 5 · Voice
 

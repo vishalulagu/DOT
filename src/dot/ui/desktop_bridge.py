@@ -1,0 +1,270 @@
+import asyncio
+import json
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+import psutil
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
+
+from dot.core.agent import direct_call, propose
+from dot.platform.desktop import guard_paths, telemetry
+from dot.providers.client import ProviderError
+from dot.providers.runtime import conversation
+from dot.security.audit import Journal
+from dot.security.permissions import Blocked, Permissions, Risk, checked_root
+from dot.tools.registry import TOOLS, Context, validated
+from dot.ui.provider_bridge import ProviderBridge
+
+
+class DesktopBridge(QObject):
+    approval = Signal(str, str)
+    dismiss = Signal(str)
+    activity = Signal(str, str)
+    snapshot = Signal(str)
+
+    def __init__(self, providers: ProviderBridge, hwnd: int) -> None:
+        super().__init__(providers)
+        self.providers = providers
+        self.hwnd = hwnd
+        self.journal = Journal(providers.path.with_name("desktop.sqlite3"))
+        self.pending: tuple[str, asyncio.Future[bool]] | None = None
+        self.task: asyncio.Task[None] | None = None
+        self.hotkey = False
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(1000)
+        self.net: tuple[float, float] | None = None
+
+    @property
+    def context(self) -> Context:
+        return Context(self.providers.settings.permissions, self.journal, self.hwnd)
+
+    @Slot(result=str)
+    def configuration(self) -> str:
+        return json.dumps(
+            {
+                "policy": self.context.permissions.model_dump(),
+                "tools": {k: v.risk for k, v in TOOLS.items()},
+                "hotkey": self.hotkey,
+                "audit": self.journal.recent(),
+            }
+        )
+
+    @Slot(int, result=str)
+    def auditPage(self, offset: int) -> str:
+        return json.dumps(self.journal.recent(offset))
+
+    @Slot(str, result=str)
+    def configure(self, raw: str) -> str:
+        try:
+            p = Permissions.model_validate_json(raw)
+            roots = [str(checked_root(r)) for r in p.roots]
+            if set(p.overrides) - TOOLS.keys():
+                raise ValueError()
+            self.providers.persist(permissions=p.model_copy(update={"roots": roots}))
+            return "Permissions saved."
+        except (ValueError, OSError):
+            return "Invalid permissions. Choose existing local work folders."
+
+    @Slot()
+    def tick(self) -> None:
+        try:
+            stats = telemetry()
+            now = time.monotonic()
+            count = stats["network"]
+            stats["mbps"] = (
+                0
+                if not self.net
+                else max(
+                    0, (count - self.net[0]) * 8 / 1e6 / max(0.001, now - self.net[1])
+                )
+            )
+            self.net = (count, now)
+            self.snapshot.emit(
+                json.dumps({"stats": stats, "timers": self.journal.timers()})
+            )
+            for note in self.journal.due():
+                self.activity.emit("reminder", note)
+        except (OSError, sqlite3.Error, psutil.Error):
+            self.activity.emit("status", "Telemetry or reminders unavailable.")
+
+    @Slot(str, bool)
+    def decide(self, identifier: str, allow: bool) -> None:
+        if (
+            self.pending
+            and self.pending[0] == identifier
+            and not self.pending[1].done()
+        ):
+            self.pending[1].set_result(allow)
+
+    def cancel(self) -> None:
+        if self.task:
+            self.task.cancel()
+        if self.pending:
+            self.dismiss.emit(self.pending[0])
+            self.pending[1].cancel()
+            self.pending = None
+
+    @Slot()
+    def cancelTurn(self) -> None:
+        self.cancel()
+        self.task = None
+
+    @Slot()
+    def stop(self) -> None:
+        self.cancel()
+        self.providers.stop()
+        self.activity.emit("stop", "Emergency stop")
+
+    @Slot(str)
+    def submit(self, text: str) -> None:
+        self.cancel()
+        self.providers.stop()
+        self.task = self.providers.launch(self.run_turn(text))
+
+    async def run_turn(self, text: str) -> None:
+        try:
+            if len(text) > 16000:
+                raise Blocked("Command exceeds the length limit.")
+            direct = direct_call(text)
+            profile = None
+            if direct:
+                calls = [direct]
+            elif text.startswith("/do "):
+                request = text[4:].strip()
+                if not request:
+                    raise Blocked("Describe the desktop action after /do.")
+                profile = next(
+                    (
+                        p
+                        for p in self.providers.settings.providers
+                        if p.enabled and p.id == self.providers.settings.active
+                    ),
+                    None,
+                )
+                if not profile:
+                    raise Blocked(
+                        "Select an enabled provider to plan a desktop request."
+                    )
+                reply, calls = await propose(profile, request)
+                if not calls:
+                    self.activity.emit("result", reply or "No action proposed.")
+            else:
+                raise Blocked("Use a desktop command or /do followed by your request.")
+            completed = []
+            for name, args in calls:
+                # Yield between proposals so STOP can discard the remainder.
+                await asyncio.sleep(0)
+                result = await self.perform(text, name, args, direct is not None)
+                self.activity.emit("result", result[:12000])
+                completed.append(name)
+            if profile and completed:
+                prompt = (
+                    "Reply briefly in the user's language. These tools completed: "
+                    + json.dumps(completed)
+                    + ". Contents were displayed locally. User request: "
+                    + text[4:]
+                )
+                answer = ""
+                async for _, chunk in conversation(
+                    [profile], [{"role": "user", "content": prompt}]
+                ):
+                    if chunk.kind == "text":
+                        answer += chunk.text
+                    if len(answer) > 8192:
+                        break
+                if answer:
+                    self.activity.emit("result", answer)
+        except (
+            ValueError,
+            OSError,
+            TimeoutError,
+            sqlite3.Error,
+            RuntimeError,
+            ProviderError,
+            httpx.HTTPError,
+            LookupError,
+            TypeError,
+        ) as exc:
+            self.activity.emit(
+                "result",
+                str(exc)
+                if isinstance(exc, (Blocked, ProviderError))
+                else "Desktop request failed. Check the arguments, provider and tool log.",
+            )
+        finally:
+            if self.task == asyncio.current_task():
+                self.activity.emit("idle", "")
+
+    async def perform(
+        self, request: str, name: str, args: dict[str, Any], direct: bool
+    ) -> str:
+        ident = self.journal.begin(
+            name if name in TOOLS else "unknown",
+            {k: v for k, v in args.items() if k in TOOLS[name].fields}
+            if name in TOOLS
+            else {},
+        )
+        outcome = "failed"
+        try:
+            ctx = self.context
+            values = validated(name, args, ctx)
+            tool = TOOLS[name]
+            risk = ctx.permissions.decision(name, tool.risk, direct)
+            if risk == Risk.BLOCKED:
+                raise Blocked("This tool is blocked.")
+            snapshot = {
+                k: Path(v).stat()
+                for k, v in values.items()
+                if k in {"path", "destination"} and Path(v).exists()
+            }
+            if risk == Risk.CONFIRM:
+                future = asyncio.get_running_loop().create_future()
+                self.pending = (ident, future)
+                self.approval.emit(
+                    ident,
+                    json.dumps(
+                        {"request": request, "tool": name, "arguments": values},
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                )
+                try:
+                    if not await asyncio.wait_for(future, 60):
+                        outcome = "denied"
+                        raise Blocked("Action declined.")
+                except TimeoutError:
+                    outcome = "expired"
+                    raise Blocked("Approval expired.") from None
+                finally:
+                    if self.pending and self.pending[0] == ident:
+                        self.pending = None
+                    self.dismiss.emit(ident)
+            fresh = self.context
+            paths = [Path(v) for k, v in values.items() if k in {"path", "destination"}]
+            with guard_paths(paths, name not in {"move_file", "delete_file"}):
+                if (
+                    fresh.permissions != ctx.permissions
+                    or validated(name, args, fresh) != values
+                ):
+                    raise Blocked("Target or permissions changed.")
+                for key, old in snapshot.items():
+                    new = Path(values[key]).stat()
+                    if (old.st_ino, old.st_mtime_ns) != (new.st_ino, new.st_mtime_ns):
+                        raise Blocked("Target changed. Request the action again.")
+                result = await tool.run(values, fresh)
+            outcome = "approved and completed" if risk == Risk.CONFIRM else "completed"
+            return result
+        except Blocked:
+            if outcome == "failed":
+                outcome = "blocked"
+            raise
+        except asyncio.CancelledError:
+            outcome = "stopped"
+            raise
+        finally:
+            self.journal.finish(ident, outcome)
+            self.activity.emit("status", name + " · " + outcome)

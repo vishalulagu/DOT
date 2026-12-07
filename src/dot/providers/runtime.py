@@ -14,6 +14,7 @@ from dot.providers.client import (
     LLMProvider,
     Message,
     ProviderError,
+    Tool,
 )
 from dot.providers.profiles import Profile
 
@@ -84,7 +85,7 @@ async def open_provider(profile: Profile) -> AsyncIterator[LLMProvider]:
 
 
 async def conversation(
-    profiles: list[Profile], messages: list[Message]
+    profiles: list[Profile], messages: list[Message], tools: list[Tool] | None = None
 ) -> AsyncIterator[tuple[Profile, Chunk]]:
     last = ProviderError("Choose an enabled provider first.")
     for profile in profiles:
@@ -92,7 +93,7 @@ async def conversation(
             emitted = False
             try:
                 async with open_provider(profile) as provider:
-                    async for chunk in provider.chat_stream(messages, []):
+                    async for chunk in provider.chat_stream(messages, tools or []):
                         emitted = True
                         yield profile, chunk
                     return

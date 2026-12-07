@@ -1,0 +1,336 @@
+import asyncio
+import itertools
+import json
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+
+from PySide6.QtCore import QBuffer, QIODevice, QProcess, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QApplication
+
+from dot.platform import desktop
+from dot.security.audit import Journal
+from dot.security.permissions import Blocked, Permissions, Risk, scoped
+from dot.tools.web import fetch, public_url
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    risk: Risk
+    fields: dict[str, str]
+
+    def schema(self) -> dict[str, Any]:
+        props = {}
+        for field, kind in self.fields.items():
+            spec: dict[str, Any] = {"type": "string"}
+            if kind == "int":
+                spec = {"type": "integer"}
+            elif "|" in kind:
+                spec["enum"] = kind.split("|")
+            props[field] = spec
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": {
+                    "type": "object",
+                    "properties": props,
+                    "required": list(props),
+                    "additionalProperties": False,
+                },
+            },
+        }
+
+    def validate(self, args: dict[str, Any]) -> None:
+        if set(args) != set(self.fields):
+            raise Blocked("Unexpected or missing arguments.")
+        for key, kind in self.fields.items():
+            value = args[key]
+            if kind == "int":
+                if type(value) != int or not 0 <= value <= 2**32 - 1:
+                    raise Blocked("Invalid integer.")
+            elif (
+                not isinstance(value, str)
+                or not value
+                or len(value) > 8192
+                or "\0" in value
+                or ("|" in kind and value not in kind.split("|"))
+            ):
+                raise Blocked("Invalid tool argument.")
+
+    async def run(self, args: dict[str, Any], ctx: "Context") -> str:
+        return await execute(self.name, args, ctx)
+
+
+def tool(name: str, description: str, risk: Risk = Risk.CONFIRM, **fields: str) -> Tool:
+    return Tool(name, description, risk, fields)
+
+
+TOOLS = {
+    t.name: t
+    for t in [
+        tool(
+            "open_app",
+            "Launch Windows Notepad or Calculator.",
+            Risk.SAFE,
+            app="notepad|Notepad|calculator|Calculator",
+        ),
+        tool(
+            "windows",
+            "List supported Notepad and Calculator window IDs and titles.",
+            Risk.SAFE,
+        ),
+        tool(
+            "window",
+            "Close, restore or minimize a supported window.",
+            hwnd="int",
+            operation="close|restore|minimize",
+        ),
+        tool(
+            "type_text",
+            "Insert literal text in a Notepad editor.",
+            hwnd="int",
+            text="text",
+        ),
+        tool(
+            "click_editor",
+            "Click client coordinates in a Notepad editor.",
+            hwnd="int",
+            x="int",
+            y="int",
+        ),
+        tool(
+            "list_files",
+            "List a scoped directory; Downloads is a supported alias.",
+            Risk.SAFE,
+            path="path",
+        ),
+        tool("open_folder", "Open a scoped folder in Explorer.", path="path"),
+        tool("open_file", "Open a scoped text document in Notepad.", path="path"),
+        tool(
+            "read_file",
+            "Display up to 8,000 characters of a scoped text document locally.",
+            path="path",
+        ),
+        tool(
+            "create_file",
+            "Create a new text document. Existing files are preserved.",
+            path="path",
+            text="text",
+        ),
+        tool(
+            "move_file",
+            "Move a text document to a new path.",
+            path="path",
+            destination="path",
+        ),
+        tool(
+            "copy_file",
+            "Copy a text document to a new path.",
+            path="path",
+            destination="path",
+        ),
+        tool(
+            "delete_file",
+            "Move a scoped text document to the Windows recycle bin.",
+            path="path",
+        ),
+        tool(
+            "shell", "Run a fixed cmd or PowerShell diagnostic.", command="ver|Get-Date"
+        ),
+        tool(
+            "system_info",
+            "Read CPU, memory, disk, battery and network totals.",
+            Risk.SAFE,
+        ),
+        tool(
+            "volume",
+            "Adjust system volume one step or toggle mute.",
+            operation="up|down|mute",
+        ),
+        tool(
+            "screenshot",
+            "Save the primary screen to a new scoped PNG file.",
+            path="path",
+        ),
+        tool("clipboard_read", "Display clipboard text locally."),
+        tool("clipboard_write", "Replace clipboard text.", text="text"),
+        tool("open_url", "Open an HTTPS link in the default browser.", url="url"),
+        tool("web_search", "Search the web in the default browser.", query="text"),
+        tool("fetch_page", "Display text from a public HTTPS page locally.", url="url"),
+        tool("note", "Save a local note.", text="text"),
+        tool("notes", "Display local notes."),
+        tool(
+            "remind",
+            "Schedule a reminder or timer in seconds.",
+            seconds="int",
+            text="text",
+        ),
+    ]
+}
+
+
+@dataclass
+class Context:
+    permissions: Permissions
+    journal: Journal
+    hwnd: int
+
+
+def validated(name: str, args: dict[str, Any], ctx: Context) -> dict[str, Any]:
+    if name not in TOOLS:
+        raise Blocked("Unknown or prohibited tool.")
+    TOOLS[name].validate(args)
+    resolved = dict(args)
+    for field in ("path", "destination"):
+        if field in args:
+            p = scoped(
+                args[field],
+                ctx.permissions,
+                directory=name in {"open_folder", "list_files"},
+                png=name == "screenshot",
+            )
+            if (
+                field == "destination" or name in {"create_file", "screenshot"}
+            ) and p.exists():
+                raise Blocked("Destination already exists.")
+            if (
+                field == "path"
+                and name not in {"create_file", "screenshot"}
+                and not p.exists()
+            ):
+                raise Blocked("Target does not exist.")
+            resolved[field] = str(p)
+    if "url" in args:
+        public_url(args["url"])
+    if name == "remind" and not 1 <= args["seconds"] <= 31536000:
+        raise Blocked("Use 1 second to 1 year.")
+    return resolved
+
+
+async def recycle(path: Path) -> None:
+    # The Windows shell operation runs outside the GUI thread. Arguments are never shell code.
+    worker = QProcess()
+    info = path.stat()
+    worker.start(
+        sys.executable,
+        [
+            "-I",
+            "-m",
+            "dot.tools.recycle",
+            str(path),
+            str(info.st_ino),
+            str(info.st_mtime_ns),
+        ],
+    )
+    try:
+        async with asyncio.timeout(30):
+            while worker.state() != QProcess.ProcessState.NotRunning:
+                await asyncio.sleep(0.03)
+        if (
+            worker.exitCode() != 0
+            or worker.error() == QProcess.ProcessError.FailedToStart
+        ):
+            raise OSError("Recycle operation failed.")
+    finally:
+        if worker.state() != QProcess.ProcessState.NotRunning:
+            worker.kill()
+            worker.waitForFinished(500)
+
+
+def write_new(path: Path, data: bytes) -> None:
+    with path.open("xb") as out:
+        try:
+            out.write(data)
+        except OSError:
+            out.close()
+            path.unlink(missing_ok=True)
+            raise
+
+
+def read_document(path: Path) -> bytes:
+    with path.open("rb") as handle:
+        return handle.read(131073)
+
+
+async def execute(name: str, a: dict[str, Any], ctx: Context) -> str:
+    path = Path(a.get("path", ""))
+    if name == "open_app":
+        desktop.open_app(a["app"])
+    elif name == "windows":
+        return json.dumps(desktop.find_windows(), ensure_ascii=False)
+    elif name in {"window", "type_text", "click_editor"}:
+        desktop.window_action(
+            a["hwnd"],
+            a.get(
+                "operation",
+                {"type_text": "type", "click_editor": "click"}.get(name, ""),
+            ),
+            a.get("text", ""),
+            a.get("x", 0),
+            a.get("y", 0),
+        )
+    elif name == "list_files":
+        with os.scandir(path) as files:
+            return "\n".join(e.name for e in itertools.islice(files, 150)) or "(empty)"
+    elif name == "open_file":
+        desktop.open_notepad(path)
+    elif name == "open_folder":
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            raise OSError("Open failed.")
+    elif name in {"read_file", "copy_file"}:
+        data = await asyncio.to_thread(read_document, path)
+        if len(data) > 131072:
+            raise Blocked("Text documents are limited to 128 KiB.")
+        if name == "read_file":
+            return data.decode("utf-8-sig")[:8000]
+        write_new(Path(a["destination"]), data)
+    elif name == "create_file":
+        write_new(path, a["text"].encode())
+    elif name == "move_file":
+        path.rename(a["destination"])
+    elif name == "delete_file":
+        await recycle(path)
+    elif name == "shell":
+        return await desktop.diagnostic(a["command"])
+    elif name == "system_info":
+        return json.dumps(desktop.telemetry())
+    elif name == "volume":
+        desktop.volume(ctx.hwnd, a["operation"])
+    elif name == "screenshot":
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        screen = QApplication.primaryScreen()
+        if not screen or not screen.grabWindow(0).save(buffer, "PNG"):
+            raise OSError("Capture failed.")
+        write_new(path, bytes(buffer.data().data()))
+    elif name == "clipboard_read":
+        return QApplication.clipboard().text()[:8000]
+    elif name == "clipboard_write":
+        QApplication.clipboard().setText(a["text"])
+    elif name in {"open_url", "web_search"}:
+        url = (
+            a["url"]
+            if name == "open_url"
+            else "https://www.google.com/search?" + urlencode({"q": a["query"]})
+        )
+        if not QDesktopServices.openUrl(QUrl(url)):
+            raise OSError("Browser unavailable.")
+    elif name == "fetch_page":
+        return await fetch(a["url"])
+    elif name == "note":
+        ctx.journal.add(a["text"])
+    elif name == "notes":
+        return "\n".join(ctx.journal.notes())[:8000] or "(no notes)"
+    elif name == "remind":
+        ctx.journal.add(a["text"], a["seconds"])
+    else:
+        raise Blocked("Unsupported action.")
+    return "Completed."

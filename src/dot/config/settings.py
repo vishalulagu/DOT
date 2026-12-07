@@ -5,10 +5,12 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from dot.providers.profiles import Profile, defaults
+from dot.security.permissions import Permissions
 
 
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    permissions: Permissions = Field(default_factory=Permissions)
     reduce_motion: bool = False
     providers: list[Profile] = Field(default_factory=defaults, max_length=64)
     active: str = ""

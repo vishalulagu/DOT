@@ -1,7 +1,8 @@
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import Property, QEvent, QObject, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QCloseEvent, QMouseEvent
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
     QWebEnginePage,
@@ -23,6 +24,8 @@ from PySide6.QtWidgets import (
 )
 
 from dot.config.settings import Settings
+from dot.platform.desktop import is_stop_message, register_stop, unregister_stop
+from dot.ui.desktop_bridge import DesktopBridge
 from dot.ui.provider_bridge import ProviderBridge
 
 WEB = Path(__file__).parent / "web"
@@ -33,6 +36,7 @@ ASSETS = frozenset(
         "shell.css",
         "shell.js",
         "providers.js",
+        "desktop.js",
         "globe.js",
         "globe-gpu.js",
         "land.js",
@@ -129,9 +133,25 @@ class MainWindow(QMainWindow):
         self.bridge = Bridge(settings.reduce_motion, self.channel)
         self.bridge.preferenceRequested.connect(self.save_motion)
         self.providers = ProviderBridge(path, settings, self.channel)
+        self.desktop = DesktopBridge(self.providers, int(self.winId()))
+        self.desktop.hotkey = register_stop(int(self.winId()))
+        self.channel.registerObject("desktop", self.desktop)
         self.channel.registerObject("providers", self.providers)
         self.channel.registerObject("shell", self.bridge)
         self.page.setWebChannel(self.channel)
+
+    def nativeEvent(self, eventType: Any, message: int) -> object:
+        if hasattr(self, "desktop") and is_stop_message(int(message)):
+            self.desktop.stop()
+            return True, 0
+        return super().nativeEvent(eventType, message)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self.desktop.cancel()
+        self.desktop.timer.stop()
+        if self.desktop.hotkey:
+            unregister_stop(int(self.winId()))
+        super().closeEvent(event)
 
     def load_hud(self) -> None:
         self.view.setUrl(QUrl.fromLocalFile(str(WEB / "index.html")))

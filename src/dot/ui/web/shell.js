@@ -2,10 +2,10 @@
 const byId = id => document.getElementById(id);
 const globe = createGlobe(byId("globe"));
 const states = byId("state"), model = byId("model"), transcript = byId("transcript");
-let shell, reduced = false, minimized = false, gain = 1, stream = 0, deadline = 0, remaining = 300;
+let shell, reduced = false, minimized = false, gain = 1, stream = 0;
 let sample = 0, tab = "Providers";
 const eventTimes = [Date.now()];
-const activity = ["Preview initialized"];
+const activity = ["Desktop initialized"];
 function record(text) {
   eventTimes.push(Date.now());
   activity.unshift(text);
@@ -33,9 +33,6 @@ function updateClock() {
   const t = new Date();
   byId("clock").textContent = t.toLocaleTimeString([], {hour12:false});
   if (!reduced) sample++;
-  byId("cpu").textContent = Math.round(22+8*Math.sin(sample*0.24))+" %";
-  byId("network").textContent = (2.4+Math.sin(sample*0.24)).toFixed(1)+" Mbps";
-  chart("cpuChart",0.87,sample,true); chart("netChart",0.69,sample+31,true);
   chart("wave",states.value === "Listening" || states.value === "Speaking" ? 1 : 0, sample,false);
   const events = byId("eventsChart"), bars = events.getContext("2d");
   events.width = events.clientWidth; events.height = events.clientHeight;
@@ -47,11 +44,7 @@ function updateClock() {
     const bar = Math.min(events.height,1+count*8);
     bars.fillRect(i*events.width/24,events.height-bar,events.width/24-2,bar);
   });
-  if (deadline) {
-    remaining = Math.max(0, Math.ceil((deadline-Date.now())/1000));
-    if (!remaining) { deadline=0; byId("timerToggle").textContent="Restart timer"; record("Preview timer finished"); }
-  }
-  byId("timer").textContent = [Math.floor(remaining/60),remaining%60].map(n=>String(n).padStart(2,"0")).join(":");
+
 }
 function setState(value) {
   states.value=value; globe.update(value,reduced,gain);
@@ -76,6 +69,8 @@ byId("command").onsubmit = event => {
   const input=byId("input"), text=input.value.trim();
   if (!text) return;
   cancelStream(); cancelLive(); appendMessage("YOU",text); input.value=""; input.focus();
+  if (desktopCommand(text)) { setState("Thinking"); desktop.submit(text); return; }
+  desktop.cancelTurn();
   if (providerState.active) { startLive(text); return; }
   setState("Thinking"); record("Simulated response requested");
   const reply=model.selectedIndex ? "Preview received. Ready." :
@@ -89,18 +84,13 @@ byId("command").onsubmit = event => {
 };
 states.onchange=()=>{cancelStream();setState(states.value);};
 byId("mic").onclick=()=>{cancelStream();setState(states.value==="Listening"?"Idle":"Listening");};
-byId("stop").onclick=()=>{cancelStream();cancelLive();setState("Idle");record("Stopped");};
+byId("stop").onclick=()=>{desktop.stop();};
 model.onchange=()=>{const option=model.selectedOptions[0]; providers.activate(option.dataset.provider || "",option.text);};
-byId("timerToggle").onclick=()=>{
-  if (deadline) { updateClock(); deadline=0; }
-  else { remaining ||= 300; deadline=Date.now()+remaining*1000; }
-  byId("timerToggle").textContent=deadline?"Pause timer":"Resume timer"; updateClock();
-};
+byId("timerToggle").onclick=()=>{byId("input").value='/tool remind {"seconds":300,"text":"Timer finished"}';byId("input").focus();};
 const tabs = ["Providers","Voice","Permissions","Appearance","General","Logs"];
 const descriptions = {
   Voice:"Mic preview drives the listening animation. Audio capture is offline.",
-  Permissions:"Desktop actions are unavailable in this preview.",
-  General:"System telemetry is simulated. Provider chat sends messages to your selected endpoint.",
+  General:"Desktop tools run locally. Provider chat sends messages to your selected endpoint.",
 };
 function showTab(name) {
   tab=name;
@@ -117,8 +107,10 @@ function showTab(name) {
     const speedLabel=document.createElement("label"); speedLabel.append("Preview intensity ",speed); options.append(speedLabel);
   } else if (name === "Providers") {
     renderProviderSettings(options);
-  } else if (name === "Logs") {
-    for (const text of activity) { const row=document.createElement("p"); row.textContent=text; options.append(row); }
+  } else if (name === "Permissions" || name === "Logs") {
+    desktopSettings(name,options);
+
+
   } else options.textContent=descriptions[name];
 }
 for (const name of tabs) {
@@ -131,6 +123,7 @@ setModel(model.value); setState("Idle"); setInterval(updateClock,1000);
 new QWebChannel(qt.webChannelTransport, channel => {
   shell=channel.objects.shell;
   connectProviders(channel.objects.providers);
+  connectDesktop(channel.objects.desktop);
   function motion(value) {
     reduced=value; setState(states.value);
     if (byId("reduce")) byId("reduce").checked=value;

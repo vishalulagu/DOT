@@ -1,0 +1,224 @@
+import asyncio
+import ctypes
+import os
+import subprocess
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from ctypes import wintypes
+from pathlib import Path
+from typing import Any
+
+import psutil
+import win32con
+import win32file
+import win32gui
+import win32process
+from PySide6.QtCore import QProcess
+
+from dot.security.permissions import Blocked
+
+SYSTEM = Path(os.environ["SystemRoot"]) / "System32"
+HOTKEY_ID = 0x4407
+FILE_READ_ATTRIBUTES = 0x0080
+FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+
+
+def register_stop(hwnd: int) -> bool:
+    return bool(
+        ctypes.windll.user32.RegisterHotKey(
+            wintypes.HWND(hwnd), HOTKEY_ID, 0x4003, win32con.VK_ESCAPE
+        )
+    )
+
+
+def unregister_stop(hwnd: int) -> None:
+    ctypes.windll.user32.UnregisterHotKey(wintypes.HWND(hwnd), HOTKEY_ID)
+
+
+def is_stop_message(address: int) -> bool:
+    msg = wintypes.MSG.from_address(address)
+    return msg.message == win32con.WM_HOTKEY and msg.wParam == HOTKEY_ID
+
+
+def open_notepad(path: Path | None = None) -> None:
+    exe = SYSTEM / "notepad.exe"
+    subprocess.Popen([str(exe), *([str(path)] if path else [])], cwd=SYSTEM)
+
+
+def open_app(name: str) -> None:
+    if name.casefold() == "notepad":
+        open_notepad()
+    elif name.casefold() == "calculator":
+        subprocess.Popen([str(SYSTEM / "calc.exe")], cwd=SYSTEM)
+    else:
+        raise Blocked("Unsupported application.")
+
+
+def find_windows(editors_only: bool = False) -> dict[int, str]:
+    windows: dict[int, str] = {}
+
+    def visit(hwnd: int, _: Any) -> bool:
+        if win32gui.IsWindowVisible(hwnd) and not win32gui.GetWindow(
+            hwnd, win32con.GW_OWNER
+        ):
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            try:
+                exe = Path(psutil.Process(pid).exe())
+            except psutil.Error:
+                return True
+            apps = Path(os.environ["ProgramFiles"]) / "WindowsApps"
+            packaged = exe.is_relative_to(apps) and exe.relative_to(apps).parts[
+                0
+            ].lower().startswith("microsoft.windowsnotepad_")
+            calculator = (
+                exe.is_relative_to(apps)
+                and exe.relative_to(apps)
+                .parts[0]
+                .lower()
+                .startswith("microsoft.windowscalculator_")
+                and exe.name.lower() in {"calculatorapp.exe", "calculator.exe"}
+            )
+            editor = win32gui.GetClassName(hwnd) == "Notepad" and (
+                exe == SYSTEM / "notepad.exe"
+                or (packaged and exe.name.lower() == "notepad.exe")
+            )
+            if editor or (calculator and not editors_only):
+                windows[hwnd] = win32gui.GetWindowText(hwnd)
+        return True
+
+    win32gui.EnumWindows(visit, None)
+    return windows
+
+
+def window_action(
+    hwnd: int, operation: str, text: str = "", x: int = 0, y: int = 0
+) -> None:
+    if hwnd not in find_windows(editors_only=operation in {"click", "type"}):
+        raise Blocked("Select a supported window ID. Text and clicks require Notepad.")
+    if operation == "close":
+        win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+    elif operation in {"minimize", "restore"}:
+        win32gui.ShowWindow(
+            hwnd,
+            win32con.SW_MINIMIZE if operation == "minimize" else win32con.SW_RESTORE,
+        )
+    else:
+        editors: list[int] = []
+
+        def visit(child: int, _: Any) -> bool:
+            if win32gui.IsWindowVisible(child) and (
+                win32gui.GetClassName(child) or ""
+            ).lower() in {"edit", "richeditd2dpt", "richedit50w"}:
+                editors.append(child)
+            return True
+
+        win32gui.EnumChildWindows(hwnd, visit, None)
+        if len(editors) != 1:
+            raise Blocked("A single visible Notepad editor is required.")
+        target = editors[0]
+        if operation == "type":
+            buffer = ctypes.create_unicode_buffer(text)
+            win32gui.SendMessageTimeout(
+                target,
+                win32con.EM_REPLACESEL,
+                1,
+                ctypes.addressof(buffer),
+                win32con.SMTO_ABORTIFHUNG,
+                200,
+            )
+        elif operation == "click":
+            _, _, width, height = win32gui.GetClientRect(target)
+            if not (0 <= x < width and 0 <= y < height):
+                raise Blocked("Click lies outside the editor.")
+            pos = x | (y << 16)
+            win32gui.PostMessage(
+                target, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, pos
+            )
+            win32gui.PostMessage(target, win32con.WM_LBUTTONUP, 0, pos)
+
+
+def volume(hwnd: int, action: str) -> None:
+    code = {"up": 10, "down": 9, "mute": 8}[action]
+    win32gui.SendMessageTimeout(
+        hwnd, 0x0319, hwnd, code << 16, win32con.SMTO_ABORTIFHUNG, 200
+    )
+
+
+COMMANDS = {
+    "ver": (SYSTEM / "cmd.exe", ["/d", "/c", "ver"]),
+    "Get-Date": (
+        SYSTEM / "WindowsPowerShell/v1.0/powershell.exe",
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Get-Date -Format o"],
+    ),
+}
+
+
+async def diagnostic(command: str) -> str:
+    exe, args = COMMANDS[command]
+    process = QProcess()
+    process.setWorkingDirectory(str(SYSTEM))
+    process.start(str(exe), args)
+    try:
+        async with asyncio.timeout(10):
+            while process.state() != QProcess.ProcessState.NotRunning:
+                await asyncio.sleep(0.025)
+        if (
+            process.error() == QProcess.ProcessError.FailedToStart
+            or process.exitCode() != 0
+        ):
+            raise OSError("Diagnostic failed.")
+        return (
+            bytes(process.readAllStandardOutput().data())
+            .decode(errors="replace")
+            .strip()
+        )
+    finally:
+        if process.state() != QProcess.ProcessState.NotRunning:
+            process.kill()
+            process.waitForFinished(500)
+
+
+def telemetry() -> dict[str, float]:
+    mem = psutil.virtual_memory()
+    disk = psutil.disk_usage(str(SYSTEM.anchor))
+    battery = psutil.sensors_battery()
+    return {
+        "cpu": psutil.cpu_percent(),
+        "memory": mem.used,
+        "memoryTotal": mem.total,
+        "disk": disk.used,
+        "diskTotal": disk.total,
+        "network": psutil.net_io_counters().bytes_recv,
+        "battery": battery.percent if battery else -1,
+    }
+
+
+@contextmanager
+def guard_paths(paths: list[Path], pin_leaf: bool) -> Iterator[None]:
+    """Keep ancestors from being renamed or substituted during dispatch."""
+    with ExitStack() as stack:
+        seen: set[Path] = set()
+        for path in paths:
+            components = list(reversed(path.parents))
+            if pin_leaf and path.exists():
+                components.append(path)
+            for component in components:
+                if component == Path(component.anchor) or component in seen:
+                    continue
+                seen.add(component)
+                handle = win32file.CreateFile(
+                    str(component),
+                    FILE_READ_ATTRIBUTES,
+                    win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,
+                    None,
+                    win32con.OPEN_EXISTING,
+                    win32con.FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                    None,
+                )
+                stack.callback(handle.Close)
+                if (
+                    win32file.GetFileInformationByHandle(int(handle))[0]
+                    & win32con.FILE_ATTRIBUTE_REPARSE_POINT
+                ):
+                    raise Blocked("Redirected paths are blocked.")
+        yield
