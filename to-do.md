@@ -1,0 +1,87 @@
+# DOT build tracker
+
+Use this file alongside [plan.md](plan.md). Start with Phase 1. Mark a task `[x]` when verified and leave it `[ ]` while pending. For a failed check, leave the box open, add `❌` beside the item and record the failure and next action in the phase record. Replace the cross with a tick after the retest passes. Tick a phase below after its acceptance checks and closeout pass.
+
+## Phase status
+
+- [x] Phase 1 · Scaffold
+- [ ] Phase 2 · HUD
+- [ ] Phase 3 · Providers
+- [ ] Phase 4 · Agent, tools and safety
+- [ ] Phase 5 · Voice
+- [ ] Phase 6 · Polish and delivery
+
+**Closeout for every phase.** Launch the app, perform the phase acceptance checks, and run `uv run pytest`, `uv run ruff check .` and `uv run mypy src/dot`. Fix failures and rerun affected checks. Record the result, environment or evidence, unresolved items and next action under the phase. Commit the verified increment and record its commit reference. Keep secrets out of evidence. Use full type hints throughout.
+
+## Phase 1 · Scaffold
+
+- [x] Initialize the root with Git and `uv init`. Configure Python 3.12+, src-layout packaging, `dot = "dot.__main__:main"` and module launch. Add dependencies with `uv add` and dev tools ruff, pytest, pytest-asyncio and mypy with `uv add --dev`.
+- [x] Establish app entry point and packages for core, config, providers, tools, security, voice, platform and UI. Add .gitignore, initial README and uv.lock.
+- [x] Add validated pydantic settings, defaults, atomic saves and clear handling for invalid config. Implement keyring set/replace/read/remove and report inaccessible credential storage.
+- [x] Set up rotating structured logs with secret redaction. Test config round-trip, invalid values and key handling using a test keyring.
+- [x] Load packaged local HUD assets in a frameless QMainWindow. Wire a QWebChannel readiness event and nonblocking Qt/async startup and shutdown.
+- [x] **Acceptance.** From `uv sync`, launch with both `uv run dot` and `uv run python -m dot`. Verify the shell renders and closes cleanly, settings persist, and a test key stays out of files and logs.
+- [x] Complete phase closeout.
+
+**Record** — Windows, CPython 3.12.13, project .venv. Both launch commands passed the window/bridge smoke check. Saved and reloaded the motion preference. Verified native credential creation, replacement, readback, deletion and absence from settings and logs using disposable keys. Three focused tests passed; Ruff and mypy passed. Commit reference: Git tag `phase-1-scaffold`. Awaiting user review.
+
+## Phase 2 · HUD with mock events
+
+- [ ] Bundle licensed local three.js and display/mono fonts. Apply the specified near-black palette, fine lines, panel brackets, letter markers, edge rulers, subtle scanlines and restrained amber/red/teal accents. Use an original DOT wordmark.
+- [ ] Build the top clock/status strip, left resource charts and active model, right transcript/tool log/tasks/timers/charts, and bottom command input, mic waveform, STOP and model switcher.
+- [ ] Render a dotted Earth with latitude/longitude lines, spikes and arcs. Connect idle rotation, listening pulses, thinking rings and speaking spikes to mock state/amplitude events.
+- [ ] Create Providers, Voice, Permissions, Appearance, General and Logs overlay tabs. Support keyboard focus, Enter to send, readable contrast and reduced motion.
+- [ ] Compare a desktop HUD screenshot side by side with the supplied reference image. Check the globe's scale between the narrow panel columns, gray-white dotted land against dark oceans, localized amber spikes, fine chart dividers and perimeter ticks. Record the screenshot and review findings.
+- [ ] **Acceptance.** Exercise the four states, stream sample text, resize the window and navigate with keyboard only. Confirm the transcript stays readable and the command bar and STOP remain reachable. Measure frame rate at the recorded resolution, check the 60 fps target and verify minimized animations pause.
+- [ ] Complete phase closeout.
+
+**Record** — Pending. Results / evidence / issue or next action / commit: —
+
+## Phase 3 · Providers and text chat
+
+- [ ] Define `LLMProvider.list_models()`, `chat_stream(messages, tools, **opts)` and `test_connection()`. Normalize streaming text, fragmented tool calls, errors and completion events. Test each native response format with fixtures.
+- [ ] Implement OpenAI, Gemini and Anthropic native adapters. Configure the compatible adapter for NVIDIA NIM (`https://integrate.api.nvidia.com/v1`), OpenRouter (`https://openrouter.ai/api/v1`) and Groq (`https://api.groq.com/openai/v1`).
+- [ ] Support multiple named custom providers with base URL, optional headers, key and manual model names. Implement model discovery, small fallback suggestions and manual entry even if discovery fails.
+- [ ] Wire provider enablement, masked key replacement, default model, temperature, max tokens, connection test and active provider/model to persistent settings and the HUD switcher.
+- [ ] Stream text to the transcript. Implement cancellation, timeouts, bounded retries/backoff and optional ordered fallback for rate limits/network failure. Surface the responding provider and prevent duplicate output or tool execution on recovery.
+- [ ] **Acceptance.** Test a real connection and stream a real reply. Check invalid credentials, unavailable model, timeout, rate limit, fallback and mid-stream STOP with repeatable fixtures. Record which provider was verified live.
+- [ ] Complete phase closeout.
+
+**Record** — Pending. Results / evidence / issue or next action / commit: —
+
+## Phase 4 · Agent, tools and safety
+
+- [ ] Implement the plan/call/observe/respond loop with cancellation and a bounded call count. Register Python tool classes with name, description, JSON schema, risk and run method. Make DOT concise, honest and responsive in the user's language.
+- [ ] Implement SAFE / CONFIRM / BLOCKED, per-tool permissions, allowed directories and ask-before-every-action. Resolve paths and check the actual target. Enforce non-overridable blocks for destructive system operations and credential exfiltration across shell and desktop tools.
+- [ ] Show exact action details in approval dialogs, bind approval to one immutable call, and handle decline, timeout and STOP. Mark file contents, web pages and tool results as untrusted. Test that embedded instructions cannot authorize another action.
+- [ ] Add app open/close and file/folder/URL opening. Implement file list/read/create/move/copy/delete, with recycle-bin deletion and permission checks on source and destination.
+- [ ] Add controlled PowerShell/cmd execution and Windows adapters for system readings, volume, screenshots, clipboard, keyboard/mouse input and window management. Connect live system readings to HUD charts.
+- [ ] Implement web search/page text fetch, timers/reminders and notes. Show pending timers and tool activity in the HUD.
+- [ ] Wire visible STOP and global emergency hotkey to signal cancellation, stop running tool processes and drop queued work. Persist timestamped calls, redacted arguments, decisions and results and expose the audit viewer.
+- [ ] **Acceptance.** Open Notepad, list an allowed Downloads folder, decline a disposable file deletion and verify it survives, then approve and verify it reaches the recycle bin. Test a blocked proposal with a mock executor, an out-of-scope path, and STOP during a running tool with another action queued.
+- [ ] Complete phase closeout.
+
+**Record** — Pending. Results / evidence / issue or next action / commit: —
+
+## Phase 5 · Voice
+
+- [ ] Enumerate/select input and output devices, handle mic permission denial and device loss, and expose mic toggle and global push-to-talk. Add optional “Hey DOT” with visible push-to-talk fallback when unavailable.
+- [ ] Run local faster-whisper with selectable model size and VAD utterance boundaries. Explain initial model setup and test offline transcription with installed assets. Offer auto language by default and selectable English/Tamil.
+- [ ] Connect finalized speech to the same user-turn and permission flow as typed input. Drive OFF / LISTENING / PROCESSING / SPEAKING, waveform, globe state and output amplitude from actual audio events.
+- [ ] Implement selectable TTS voice, speed and enablement. Prefer Piper, support enabled Edge TTS then pyttsx3 fallback, surface Tamil-capable voices and report missing engines/voices. Interrupt playback on user speech or keypress.
+- [ ] **Acceptance.** Speak one English command, one Tamil command and one mixed Tanglish command. Record recognized intent, action and response language. Verify Tamil playback with an available voice, barge-in, permission denial, offline operation and wake-word fallback.
+- [ ] Complete phase closeout.
+
+**Record** — Pending. Results / evidence / issue or next action / commit: —
+
+## Phase 6 · Polish and delivery
+
+- [ ] Finish custom title bar, resize/fullscreen, always-on-top, tray minimize/restore/quit and configurable global shortcuts. Decide and document whether to include optional compact orb mode.
+- [ ] Persist accent, animation intensity and reduced motion. Finish General and Logs settings. Check focus order, text contrast, DPI scaling, animation smoothness and minimized idle CPU with live data.
+- [ ] Persist and restore conversation history from SQLite. Verify notes/reminders survive restart, timers behave as documented, and app exit releases mic, hotkeys and workers.
+- [ ] Exercise config/keyring, all provider adapters and permission logic in automated tests. Run Windows end-to-end regression for typed chat, voice, approval, STOP, tray and history.
+- [ ] Document `uv sync` then `uv run dot`, provider/key setup, model and voice downloads, permissions, hotkeys, user data paths and troubleshooting. Include README Decisions and Windows packaging notes using uv, covering Qt WebEngine assets, local fonts/vendor files and voice dependencies.
+- [ ] **Acceptance.** Verify launch from a clean Windows environment and repeat the main workflow after restart. Record Windows version, hardware, provider, available languages/voices and any unverified claims.
+- [ ] Deliver run instructions, a spec-to-feature checklist, known limitations and next steps. Complete final phase closeout and update the phase status above.
+
+**Record** — Pending. Results / evidence / issue or next action / commit: —

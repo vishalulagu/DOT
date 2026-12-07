@@ -1,0 +1,5 @@
+html { color-scheme: dark; background: #090a0b; color: #ecebea; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
+main { border-left: 2px solid #ffa726; padding: 0 2rem; }
+h1 { font: 600 4rem/1 system-ui; letter-spacing: .12em; margin: 0; }
+p { color: #c2c5c6; font: 1rem monospace; }
