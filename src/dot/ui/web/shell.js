@@ -51,7 +51,8 @@ function setState(value) {
   states.value=value; globe.update(value,reduced,gain);
   if (byId("mic") && (!voice || !voiceState.listening)) {
     const listening = value === "Listening";
-    byId("mic").textContent = listening ? "Mic on" : "Mic off";
+    if (byId("micText")) byId("micText").textContent = listening ? "Mic ON" : "Mic OFF";
+    else byId("mic").textContent = listening ? "Mic ON" : "Mic OFF";
     byId("mic").setAttribute("aria-pressed",String(listening));
   }
   updateClock();

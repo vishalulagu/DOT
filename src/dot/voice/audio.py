@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -241,29 +242,57 @@ async def play_pcm(
     cancel: asyncio.Event,
     on_amplitude: Callable[[float], None],
 ) -> bool:
-    """Play mono float32 PCM audio with real-time amplitude updates and barge-in."""
+    """Play mono float32 PCM audio with a callback buffer, amplitude updates, and barge-in."""
     if len(samples) == 0 or cancel.is_set():
         return False
-    mono = np.asarray(samples, dtype=np.float32).reshape(-1)
+    lead = np.zeros(int(sample_rate * 0.06), dtype=np.float32)
+    tail = np.zeros(int(sample_rate * 0.14), dtype=np.float32)
+    mono = np.concatenate(
+        [lead, np.asarray(samples, dtype=np.float32).reshape(-1), tail]
+    )
     dev_idx = resolve_device(device_name, "output")
-    block = max(256, int(sample_rate * 0.032))
     loop = asyncio.get_running_loop()
 
     def _worker() -> bool:
+        pos = 0
+        done = threading.Event()
+        amp_lock = threading.Lock()
+        latest_amp = 0.0
+
+        def callback(
+            outdata: np.ndarray, frames: int, time_info: Any, status: Any
+        ) -> None:
+            nonlocal pos, latest_amp
+            if cancel.is_set() or pos >= len(mono):
+                outdata.fill(0)
+                raise sd.CallbackStop()
+            end = min(pos + frames, len(mono))
+            chunk = mono[pos:end]
+            outdata[: len(chunk), 0] = chunk
+            if len(chunk) < frames:
+                outdata[len(chunk) :, 0] = 0
+            pos = end
+            with amp_lock:
+                latest_amp = chunk_amplitude(chunk)
+            if pos >= len(mono):
+                raise sd.CallbackStop()
+
         try:
             with sd.OutputStream(
                 samplerate=sample_rate,
                 channels=1,
                 dtype="float32",
                 device=dev_idx,
-            ) as out:
-                for start in range(0, len(mono), block):
+                latency="high",
+                callback=callback,
+                finished_callback=done.set,
+            ):
+                while not done.wait(0.035):
                     if cancel.is_set():
                         return False
-                    chunk = mono[start : start + block]
-                    amp = chunk_amplitude(chunk)
+                    with amp_lock:
+                        amp = latest_amp
                     loop.call_soon_threadsafe(on_amplitude, amp)
-                    out.write(chunk.reshape(-1, 1))
                 return not cancel.is_set()
         except (sd.PortAudioError, OSError, ValueError) as exc:
             raise DeviceLost(

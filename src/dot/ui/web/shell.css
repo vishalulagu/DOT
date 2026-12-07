@@ -26,3 +26,10 @@ body[data-accent=teal]{--accent:#70d4b4}body[data-accent=ice]{--accent:#8ec5ff}
 body.compact main{grid-template-columns:1fr}body.compact aside{display:none}
 .logEvents{font-size:12px;color:var(--muted)}
 #voiceBanner{font-size:12px;color:var(--accent);text-align:center;flex:1;padding:0 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#mic{display:inline-flex;align-items:center;gap:6px}
+.micIcon{width:14px;height:14px;fill:currentColor;flex:none}
+.micSlash{stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.micDot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#666e69}
+#mic[aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:#1b1610}
+#mic[aria-pressed=true] .micSlash{display:none}
+#mic[aria-pressed=true] .micDot{background:#5ee29b;box-shadow:0 0 6px #5ee29b}

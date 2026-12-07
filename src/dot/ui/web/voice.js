@@ -57,7 +57,8 @@ function connectVoice(bridge) {
     }
     const mic = byId("mic");
     if (mic) {
-      mic.textContent = voiceState.listening ? "Mic on" : "Mic off";
+      if (byId("micText")) byId("micText").textContent = voiceState.listening ? "Mic ON" : "Mic OFF";
+      else mic.textContent = voiceState.listening ? "Mic ON" : "Mic OFF";
       mic.setAttribute("aria-pressed", String(voiceState.listening));
     }
     if (byId("overlay").open && tab === "Voice") renderVoiceSettings(byId("options"));

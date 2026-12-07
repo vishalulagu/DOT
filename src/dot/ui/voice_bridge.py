@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 import numpy as np
@@ -47,6 +48,7 @@ class VoiceBridge(QObject):
         self.ptt_active = False
         self.ptt_chunks: list[np.ndarray] = []
         self.state = "Idle"
+        self.echo_until = 0.0
 
     @property
     def voice_settings(self) -> VoiceSettings:
@@ -270,11 +272,10 @@ class VoiceBridge(QObject):
             self.refresh()
             while True:
                 chunk = await cap.read()
-                if self.state == "Speaking":
-                    if tracker.is_speech(chunk):
-                        self.bargeIn()
-                    else:
-                        continue
+                if self.state == "Speaking" or time.monotonic() < self.echo_until:
+                    tracker.reset()
+                    self.amplitudeChanged.emit(0.0)
+                    continue
                 self.amplitudeChanged.emit(chunk_amplitude(chunk))
                 utterance = tracker.feed(chunk)
                 if utterance is None:
@@ -379,6 +380,7 @@ class VoiceBridge(QObject):
         except (TtsUnavailable, AudioUnavailable) as exc:
             self.statusChanged.emit(str(exc))
         finally:
+            self.echo_until = time.monotonic() + 0.35
             self.amplitudeChanged.emit(0.0)
             if self.speak_task == asyncio.current_task():
                 self.speak_task = None

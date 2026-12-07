@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +13,7 @@ import aiohttp
 import av  # type: ignore[import-untyped]
 import edge_tts
 import numpy as np
+import pythoncom
 import pyttsx3  # type: ignore[import-untyped]
 import pywintypes
 import win32com.client
@@ -50,6 +52,14 @@ EDGE_VOICES: list[VoiceOption] = [
 def has_tamil(text: str) -> bool:
     """Return True if the text contains Tamil Unicode script."""
     return any("\u0b80" <= ch <= "\u0bff" for ch in text)
+
+
+def clean_speech_text(text: str) -> str:
+    """Strip markdown markers and code fences so TTS reads clean prose."""
+    cleaned = re.sub(r"```[\s\S]*?```", " code block ", text)
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    cleaned = re.sub(r"[`*_~#>|]+", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def piper_directory() -> Path:
@@ -182,6 +192,7 @@ async def _synthesize_edge(
 def _synthesize_sapi_sync(
     text: str, voice_id: str, speed: float
 ) -> tuple[np.ndarray, int]:
+    pythoncom.CoInitialize()
     try:
         stream = win32com.client.Dispatch("SAPI.SpMemoryStream")
         speaker = win32com.client.Dispatch("SAPI.SpVoice")
@@ -228,6 +239,8 @@ def _synthesize_sapi_sync(
             raise TtsUnavailable("Offline Windows TTS engine is unavailable.") from exc
         finally:
             wav_path.unlink(missing_ok=True)
+    finally:
+        pythoncom.CoUninitialize()
 
 
 def _pick_voice(
@@ -249,7 +262,8 @@ async def synthesize(
     text: str, settings: VoiceSettings
 ) -> tuple[np.ndarray, int, str, str]:
     """Synthesize speech preferring Piper, then enabled Edge TTS, then pyttsx3/SAPI."""
-    need_tamil = has_tamil(text) or settings.language == "ta"
+    spoken = clean_speech_text(text) or text
+    need_tamil = has_tamil(spoken) or settings.language == "ta"
     piper_voices = list_piper_voices()
     sapi_voices = list_sapi_voices()
     engine = settings.tts_engine
@@ -263,7 +277,7 @@ async def synthesize(
         choice = _pick_voice(piper_voices, requested, need_tamil)
         if choice:
             samples, rate = await asyncio.to_thread(
-                _synthesize_piper_sync, text, choice.id, settings.tts_speed
+                _synthesize_piper_sync, spoken, choice.id, settings.tts_speed
             )
             return samples, rate, "piper", ""
         if engine == "piper":
@@ -277,7 +291,7 @@ async def synthesize(
             if choice:
                 try:
                     samples, rate = await _synthesize_edge(
-                        text, choice.id, settings.tts_speed
+                        spoken, choice.id, settings.tts_speed
                     )
                     return samples, rate, "edge", choice.label
                 except (
@@ -307,7 +321,7 @@ async def synthesize(
         if choice or sapi_voices:
             vid = choice.id if choice else ""
             samples, rate = await asyncio.to_thread(
-                _synthesize_sapi_sync, text, vid, settings.tts_speed
+                _synthesize_sapi_sync, spoken, vid, settings.tts_speed
             )
             return samples, rate, "pyttsx3", " ".join(notes)
 
