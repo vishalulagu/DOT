@@ -190,25 +190,28 @@ class DesktopBridge(QObject):
                     )
                     self.providers.record_turn(text, answer)
             completed = []
-            outputs = []
+            local_outputs = []
             observations: list[dict[str, str]] = []
             for name, args in calls:
                 # Yield between proposals so STOP can discard the remainder.
                 await asyncio.sleep(0)
                 result = await self.perform(text, name, args, direct is not None)
-                if name in LOCAL_OUTPUT_TOOLS or not profile:
+                has_local_output = (
+                    name in LOCAL_OUTPUT_TOOLS and result.strip() != "Completed."
+                )
+                if has_local_output or not profile:
                     self.activity.emit("result", result[:12000])
+                    local_outputs.append(result[:12000])
                 if name == "system_info":
                     observations.append({"tool": name, "output": result[:2000]})
-                outputs.append(result[:12000])
                 completed.append(name)
             if completed:
-                self.journal.add_messages(
-                    [
-                        ("user", "YOU", text),
-                        ("desktop", "DOT · Desktop", "\n".join(outputs)[:12000]),
-                    ]
-                )
+                rows: list[tuple[str, str, str]] = [("user", "YOU", text)]
+                if local_outputs:
+                    rows.append(
+                        ("desktop", "DOT · Desktop", "\n".join(local_outputs)[:12000])
+                    )
+                self.journal.add_messages(rows)
             if profile and completed:
                 prompt = (
                     "Reply concisely and directly in the user's language (default English, Tanglish, or Tamil matching the user; another language only if the user used it). "
@@ -237,9 +240,11 @@ class DesktopBridge(QObject):
                     self.journal.add_message("assistant", profile.name, answer)
                     self.providers.record_turn(text, answer)
                 else:
-                    self.providers.record_turn(
-                        text, f"Completed actions: {', '.join(completed)}."
-                    )
+                    fallback = f"Completed actions: {', '.join(completed)}."
+                    if not local_outputs:
+                        self.activity.emit("result", fallback)
+                        self.journal.add_message("desktop", "DOT · Desktop", fallback)
+                    self.providers.record_turn(text, fallback)
             elif completed:
                 self.providers.record_turn(
                     text, f"Completed actions: {', '.join(completed)}."
