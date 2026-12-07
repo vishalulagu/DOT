@@ -101,6 +101,32 @@ async def test_untrusted_file_never_enters_planner_or_final_request(
 
 
 @pytest.mark.asyncio
+async def test_trusted_system_info_observation_reaches_final_response(
+    desktop: DesktopBridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        desktop_bridge,
+        "propose",
+        AsyncMock(return_value=("", [("system_info", {})])),
+    )
+    messages_seen: list[dict[str, str]] = []
+
+    async def respond(profiles, messages):
+        messages_seen.extend(messages)
+        yield profiles[0], Chunk("text", "Your battery is at 79%.")
+
+    monkeypatch.setattr(desktop_bridge, "conversation", respond)
+    results: list[str] = []
+    desktop.activity.connect(
+        lambda kind, text: results.append(text) if kind == "result" else None
+    )
+    desktop.approval.connect(lambda token, details: desktop.decide(token, True))
+    await desktop.run_turn("/do what is my battery percentage?")
+    assert any("battery" in m["content"] for m in messages_seen)
+    assert results == ["Your battery is at 79%."]
+
+
+@pytest.mark.asyncio
 async def test_stop_cancels_running_tool_and_discards_queue(
     desktop: DesktopBridge, monkeypatch: pytest.MonkeyPatch
 ) -> None:

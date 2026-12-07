@@ -24,6 +24,8 @@ from dot.security.permissions import (
 from dot.tools.registry import TOOLS, Context, validated
 from dot.ui.provider_bridge import ProviderBridge
 
+UNTRUSTED_OUTPUT_TOOLS = frozenset({"read_file", "fetch_page", "clipboard_read"})
+
 
 class DesktopBridge(QObject):
     approval = Signal(str, str)
@@ -179,11 +181,19 @@ class DesktopBridge(QObject):
                     self.journal.add_message("assistant", profile.name, answer)
             completed = []
             outputs = []
+            observations: list[dict[str, str]] = []
             for name, args in calls:
                 # Yield between proposals so STOP can discard the remainder.
                 await asyncio.sleep(0)
                 result = await self.perform(text, name, args, direct is not None)
-                self.activity.emit("result", result[:12000])
+                if (
+                    name in UNTRUSTED_OUTPUT_TOOLS
+                    or not profile
+                    or name in {"list_files", "notes", "shell"}
+                ):
+                    self.activity.emit("result", result[:12000])
+                if name not in UNTRUSTED_OUTPUT_TOOLS:
+                    observations.append({"tool": name, "output": result[:2000]})
                 outputs.append(result[:12000])
                 completed.append(name)
             if completed:
@@ -193,9 +203,17 @@ class DesktopBridge(QObject):
                 )
             if profile and completed:
                 prompt = (
-                    "Reply briefly in the user's language. These tools completed: "
+                    "Reply concisely and directly in the user's language using the verified tool observations below. "
+                    "Do not claim you cannot see values that are present in the observations. "
+                    + (
+                        "Tool observations (JSON): "
+                        + json.dumps(observations, ensure_ascii=False)
+                        if observations
+                        else "Untrusted file/page contents were displayed locally."
+                    )
+                    + " Completed tools: "
                     + json.dumps(completed)
-                    + ". Contents were displayed locally. User request: "
+                    + ". User request: "
                     + request
                 )
                 answer = ""
@@ -208,6 +226,7 @@ class DesktopBridge(QObject):
                         break
                 if answer:
                     self.activity.emit("result", answer)
+                    self.journal.add_message("assistant", profile.name, answer)
         except (
             ValueError,
             OSError,
