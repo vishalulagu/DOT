@@ -76,6 +76,10 @@ function connectVoice(bridge) {
   bridge.statusChanged.connect(msg => {
     record(msg);
     if (byId("voiceStatus")) byId("voiceStatus").textContent = msg;
+    if (byId("voiceBanner")) byId("voiceBanner").textContent = msg;
+    if (/not downloaded|denied|disconnected|unavailable|failed/i.test(msg)) {
+      appendMessage("DOT · Voice", msg);
+    }
   });
   bridge.refresh();
 }

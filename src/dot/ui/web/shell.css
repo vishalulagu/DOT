@@ -25,3 +25,4 @@ aside section{background:linear-gradient(#737a73,#737a73) top right/1px 5px no-r
 body[data-accent=teal]{--accent:#70d4b4}body[data-accent=ice]{--accent:#8ec5ff}
 body.compact main{grid-template-columns:1fr}body.compact aside{display:none}
 .logEvents{font-size:12px;color:var(--muted)}
+#voiceBanner{font-size:12px;color:var(--accent);text-align:center;flex:1;padding:0 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

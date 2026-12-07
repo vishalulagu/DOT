@@ -94,7 +94,7 @@ byId("command").onsubmit = event => {
 byId("input").addEventListener("keydown", ()=>{ if (voice) voice.bargeIn(); });
 states.onchange=()=>{cancelStream();setState(states.value);};
 byId("mic").onclick=()=>{cancelStream(); if (voice) voice.toggleMic(); else setState(states.value==="Listening"?"Idle":"Listening");};
-byId("ptt").onpointerdown=()=>{ if (voice) voice.startPtt(); };
+byId("ptt").onpointerdown=e=>{ if (voice) { try { e.currentTarget.setPointerCapture(e.pointerId); } catch {} voice.startPtt(); } };
 byId("ptt").onpointerup=()=>{ if (voice) voice.stopPtt(); };
 byId("ptt").onpointercancel=()=>{ if (voice) voice.stopPtt(); };
 byId("stop").onclick=()=>{desktop.stop();};

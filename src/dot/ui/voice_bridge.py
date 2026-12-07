@@ -126,10 +126,28 @@ class VoiceBridge(QObject):
                 f"Failed to download Whisper '{size}'. Check your connection and disk space."
             )
 
+    def _ensure_stt_ready(self) -> bool:
+        cfg = self.voice_settings
+        if is_model_cached(cfg.stt_model):
+            return True
+        ready = [name for name, ok in available_models().items() if ok]
+        hint = (
+            f" (cached: {', '.join(ready)})"
+            if ready
+            else ""
+        )
+        self.statusChanged.emit(
+            f"Whisper '{cfg.stt_model}' is not downloaded{hint}. Open Settings → Voice to switch model or click Download Whisper model."
+        )
+        self._emit_state("Idle")
+        return False
+
     @Slot()
     def toggleMic(self) -> None:
         if self.mic_task and not self.mic_task.done():
             self.stopListening()
+            return
+        if not self._ensure_stt_ready():
             return
         self.bargeIn()
         self.ptt_active = False
@@ -138,6 +156,8 @@ class VoiceBridge(QObject):
     @Slot()
     def startPtt(self) -> None:
         if self.ptt_active:
+            return
+        if not self._ensure_stt_ready():
             return
         self.stopListening()
         self.bargeIn()

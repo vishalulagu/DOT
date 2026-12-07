@@ -147,6 +147,12 @@ async def test_voice_bridge_permission_denial_wake_fallback_and_barge_in(
     ok, note = voice_bridge._wake_ready()
     assert not ok and "Push-to-Talk" in note
 
+    voice_bridge.toggleMic()
+    assert any("not downloaded" in s.lower() for s in statuses)
+    assert voice_bridge.state == "Idle"
+
+    monkeypatch.setattr("dot.ui.voice_bridge.is_model_cached", lambda size: True)
+
     class DeniedMic:
         def __init__(self, name: str = "") -> None:
             pass
