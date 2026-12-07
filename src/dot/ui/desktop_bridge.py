@@ -215,14 +215,16 @@ class DesktopBridge(QObject):
             if profile and completed:
                 prompt = (
                     "Reply concisely and directly in the user's language (default English, Tanglish, or Tamil matching the user; another language only if the user used it). "
-                    "Use clean Markdown where helpful, rely strictly on the verified observations below, and never claim you cannot see values present in the observations.\n"
+                    "Use clean Markdown where helpful. Every tool in `Completed tools` executed and succeeded without error (if `shell` ran, it exited with code 0). "
+                    "Confirm the completed action directly — never tell the user to check their screen or claim you cannot confirm whether a succeeded launch/action worked.\n"
                     + (
-                        "Tool observations (JSON): "
+                        "Verified observations (JSON): "
                         + json.dumps(observations, ensure_ascii=False)
+                        + "\nRely strictly on these verified values and never claim you cannot see them."
                         if observations
-                        else "Use the completed tool names to acknowledge the actions. Detailed output stays local."
+                        else "Detailed local data outputs (files, notes, webpage text, command stdout) remain displayed only in the local console; acknowledge the completed action clearly without inventing unseen text."
                     )
-                    + "\nCompleted tools: "
+                    + "\nCompleted tools (succeeded): "
                     + json.dumps(completed)
                     + "\nUser request: "
                     + request

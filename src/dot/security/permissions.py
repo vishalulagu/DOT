@@ -266,36 +266,38 @@ def evaluate_policy(
             levels.append(Risk.CONFIRM)
         return max(levels, key=list(Risk).index), ""
 
+    if permissions.mode == AccessMode.FULL:
+        # Critical system folders are strictly read-only automatically; any write/modify/delete
+        # targeting them ALWAYS forces CONFIRM in code regardless of direct flag or overrides.
+        critical = any(is_critical_path(p) for p in paths)
+        is_write = name in FILE_WRITE_TOOLS
+        if critical and is_write:
+            return (
+                Risk.CONFIRM,
+                "Critical system folder: read-only in Full Access — approve explicitly to write, move, or delete.",
+            )
+        levels = [Risk.SAFE, override]
+        if permissions.ask:
+            levels.append(Risk.CONFIRM)
+        risk = max(levels, key=list(Risk).index)
+        return risk, (
+            "Critical system folder (read-only access)."
+            if critical and risk == Risk.SAFE
+            else ""
+        )
+
     if name not in FILE_TOOLS:
         return permissions.decision(name, minimum, direct), ""
 
     critical = any(is_critical_path(p) for p in paths)
-    is_write = name in FILE_WRITE_TOOLS
 
     if permissions.mode == AccessMode.SCOPED:
         return permissions.decision(name, minimum, direct), ""
 
-    if permissions.mode == AccessMode.ASK:
-        reason = (
-            "Critical system folder: explicit permission required."
-            if critical
-            else "Ask mode: confirm system file or folder access."
-        )
-        return Risk.CONFIRM, reason
-
-    # AccessMode.FULL:
-    # Critical system folders are strictly read-only automatically; any write/modify/delete
-    # targeting them ALWAYS forces CONFIRM in code regardless of direct flag or overrides.
-    if critical and is_write:
-        return (
-            Risk.CONFIRM,
-            "Critical system folder: read-only in Full Access — approve explicitly to write, move, or delete.",
-        )
-
-    levels = [Risk.SAFE, override]
-    if permissions.ask:
-        levels.append(Risk.CONFIRM)
-    risk = max(levels, key=list(Risk).index)
-    return risk, (
-        "Critical system folder (read-only access)." if critical and risk == Risk.SAFE else ""
+    # AccessMode.ASK:
+    reason = (
+        "Critical system folder: explicit permission required."
+        if critical
+        else "Ask mode: confirm system file or folder access."
     )
+    return Risk.CONFIRM, reason
