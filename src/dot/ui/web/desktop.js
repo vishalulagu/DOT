@@ -20,6 +20,50 @@ function spark(id, history, value, maximum) {
   });
   ctx.strokeStyle="#b0b8b2";ctx.stroke();
 }
+function renderApproval(raw) {
+  let data;
+  try { data = JSON.parse(raw); } catch { data = null; }
+  const toolEl = byId("approvalTool"), warnEl = byId("approvalWarning"), details = byId("actionDetails");
+  details.replaceChildren();
+  if (!data || typeof data !== "object") {
+    toolEl.textContent = "action";
+    warnEl.hidden = true;
+    warnEl.textContent = "";
+    const row = document.createElement("div");
+    row.className = "argRow argEmpty";
+    row.textContent = String(raw || "Confirm action");
+    details.append(row);
+    return;
+  }
+  toolEl.textContent = data.tool || "tool";
+  if (data.warning) {
+    warnEl.textContent = data.warning;
+    warnEl.hidden = false;
+  } else {
+    warnEl.textContent = "";
+    warnEl.hidden = true;
+  }
+  const entries = Object.entries(data.arguments || {});
+  if (!entries.length) {
+    const empty = document.createElement("div");
+    empty.className = "argRow argEmpty";
+    empty.textContent = "No arguments";
+    details.append(empty);
+    return;
+  }
+  for (const [key, val] of entries) {
+    const row = document.createElement("div");
+    row.className = "argRow";
+    const k = document.createElement("span");
+    k.className = "argKey";
+    k.textContent = key;
+    const v = document.createElement("code");
+    v.className = "argVal";
+    v.textContent = typeof val === "string" ? val : JSON.stringify(val, null, 2);
+    row.append(k, v);
+    details.append(row);
+  }
+}
 function connectDesktop(bridge) {
   desktop=bridge;
   desktop.configuration(raw=>{
@@ -45,7 +89,7 @@ function connectDesktop(bridge) {
   }
   bridge.policyChanged.connect(mode=>{
     if(byId("permMode"))byId("permMode").value=mode;
-    if(byId("overlay").open && tab==="Permissions")desktopSettings("Permissions",byId("options"));
+    if(byId("policyMode"))byId("policyMode").value=mode;
   });
   bridge.snapshot.connect(raw=>{
     const {stats:s,timers}=JSON.parse(raw);
@@ -65,7 +109,7 @@ function connectDesktop(bridge) {
     byId("timer").textContent=timers.length?Math.max(0,timers[0][1]-Math.floor(Date.now()/1000))+" s":"—";
   });
   bridge.approval.connect((id,details)=>{
-    approvalId=id;byId("actionDetails").textContent=details;
+    approvalId=id;renderApproval(details);
     if(!byId("approval").open)byId("approval").showModal();
     byId("decline").focus();
   });
@@ -123,10 +167,12 @@ function desktopSettings(name,root) {
       return;
     }
     const form=document.createElement("form");form.className="desktopPolicy";
+    let group=settingsGroup(form,"File access");
     function field(title,control){
-      const label=document.createElement("label");label.append(title,control);form.append(label);
+      const label=document.createElement("label");label.append(title,control);group.append(label);
     }
     const modeSel=document.createElement("select");
+    modeSel.id="policyMode";
     for(const [val,label] of [
       ["scoped","Scoped folders (Allowed roots only)"],
       ["ask","Ask every time (All system drives, confirm each access)"],
@@ -139,21 +185,28 @@ function desktopSettings(name,root) {
     const roots=document.createElement("textarea");roots.rows=3;roots.value=state.policy.roots.join("\n");
     field("Allowed working directories (Scoped mode) · one per line",roots);
     const selects={};
+    const advanced=document.createElement("details"), summary=document.createElement("summary");
+    summary.textContent="Per-tool permissions";advanced.append(summary);form.append(advanced);
+    group=document.createElement("div");group.className="fieldGrid";advanced.append(group);
     for(const [tool,risk] of Object.entries(state.tools)){
       const select=document.createElement("select");
+      select.add(new Option("Use mode default",""));
       for(const value of ["SAFE","CONFIRM","BLOCKED"].slice(risk==="SAFE"?0:1))select.add(new Option(value,value));
-      select.value=state.policy.overrides[tool]||risk;
+      const override=state.policy.overrides[tool];
+      if(override==="SAFE" && risk!=="SAFE")select.add(new Option("SAFE","SAFE"));
+      select.value=override||"";
       selects[tool]=select;field(tool,select);
     }
-    const save=document.createElement("button");save.textContent="Save permissions";form.append(save);
+    const actions=document.createElement("div");actions.className="providerActions";form.append(actions);
+    const save=document.createElement("button");save.type="submit";save.textContent="Save permissions";actions.append(save);
     const note=document.createElement("p");
     note.textContent="Python policy always protects DOT data/credentials and forces explicit approval before writing, moving, or deleting inside critical OS/Program/AppData folders even in Full Access mode.";
-    const status=document.createElement("p");status.setAttribute("role","status");form.append(status);root.append(note,form);
+    const status=document.createElement("p");status.id="policyStatus";status.setAttribute("role","status");root.append(form,note,status);
     form.onsubmit=e=>{
       e.preventDefault();
-      const overrides=Object.fromEntries(Object.entries(selects).map(([k,v])=>[k,v.value]));
+      const overrides=Object.fromEntries(Object.entries(selects).filter(([,v])=>v.value).map(([k,v])=>[k,v.value]));
       bridgeSave({mode:modeSel.value,ask:ask.checked,roots:roots.value.split("\n").map(s=>s.trim()).filter(Boolean),overrides});
     };
-    function bridgeSave(policy){desktop.configure(JSON.stringify(policy),message=>status.textContent=message);}
+    function bridgeSave(policy){desktop.configure(JSON.stringify(policy),message=>{if(byId("policyStatus"))byId("policyStatus").textContent=message;});}
   });
 }

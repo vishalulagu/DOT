@@ -299,7 +299,6 @@ class DesktopBridge(QObject):
                 future = asyncio.get_running_loop().create_future()
                 self.pending = (ident, future)
                 payload: dict[str, Any] = {
-                    "request": request,
                     "tool": name,
                     "arguments": values,
                 }
