@@ -124,10 +124,10 @@ function connectDesktop(bridge) {
     if(kind==="status")record(text);
     if(kind==="result" || kind==="reminder"){
       appendMessage(kind==="result"?"DOT · Desktop":"Reminder",text);
-      if(typeof voice!=="undefined"&&voice&&text&&text.length<=400)voice.speak(text);
+      if(typeof voice!=="undefined"&&voice&&text&&text.length<=4000)voice.speak(text);
     }
-    if(kind==="idle")setState("Idle");
-    if(kind==="stop"){cancelStream();cancelLive();setState("Idle");record(text);}
+    if(kind==="idle"&&states.value!=="Speaking")setState("Idle");
+    if(kind==="stop"){cancelStream();cancelLive(true);setState("Idle");record(text);}
   });
 }
 function desktopSettings(name,root) {

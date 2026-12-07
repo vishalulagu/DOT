@@ -174,6 +174,7 @@ function renderMarkdown(container, source) {
   }
 }
 function appendMessage(author,text) {
+  byId("chatEmpty")?.remove();
   const row=document.createElement("div"); row.className="msg";
   const label=document.createElement("em"); label.className="msgAuthor";
   label.textContent=author;
@@ -189,7 +190,7 @@ function setModel(name) {
 }
 function submitCommand(text) {
   if (!text) return;
-  cancelStream(); cancelLive(); appendMessage("YOU",text);
+  cancelStream(); cancelLive(false); appendMessage("YOU",text);
   if (desktopCommand(text)) { setState("Thinking"); desktop.submit(text); return; }
   desktop.cancelTurn();
   if (providerState.active) { startLive(text); return; }
@@ -210,7 +211,6 @@ byId("command").onsubmit = event => {
   input.value=""; input.focus();
   submitCommand(text);
 };
-byId("input").addEventListener("keydown", ()=>{ if (voice) voice.bargeIn(); });
 states.onchange=()=>{cancelStream();setState(states.value);};
 byId("mic").onclick=()=>{cancelStream(); if (voice) voice.toggleMic(); else setState(states.value==="Listening"?"Idle":"Listening");};
 byId("ptt").onpointerdown=e=>{ if (voice) { try { e.currentTarget.setPointerCapture(e.pointerId); } catch {} voice.startPtt(); } };
@@ -227,9 +227,15 @@ byId("stop").onclick=()=>{desktop.stop();};
 model.onchange=()=>{const option=model.selectedOptions[0]; providers.activate(option.dataset.provider || "",option.text);};
 byId("timerToggle").onclick=()=>{byId("input").value='/tool remind {"seconds":300,"text":"Timer finished"}';byId("input").focus();};
 const tabs = ["Providers","Voice","Permissions","Appearance","General","Logs"];
-const descriptions = {
-  General:"Desktop tools and local voice run on-device. Provider chat and optional Edge TTS use configured endpoints.",
-};
+function settingsGroup(parent, title) {
+  const group = document.createElement("fieldset");
+  group.className = "settingsGroup";
+  const legend = document.createElement("legend");
+  legend.textContent = title;
+  group.append(legend);
+  parent.append(group);
+  return group;
+}
 function applyAppearance(cfg) {
   reduced = Boolean(cfg.reduce_motion);
   accent = cfg.accent || "amber";
@@ -249,13 +255,15 @@ function renderGeneralSettings(root) {
     const state = JSON.parse(raw);
     root.replaceChildren();
     const form = document.createElement("form"); form.className = "providerForm";
+    let group = settingsGroup(form, "Window behavior");
     function addField(caption, el) {
-      const wrap = document.createElement("label"); wrap.append(caption, el); form.append(wrap); return el;
+      const wrap = document.createElement("label"); wrap.append(caption, el); group.append(wrap); return el;
     }
     const pin = document.createElement("input"); pin.type = "checkbox"; pin.checked = state.always_on_top;
     addField("Always on top", pin);
     const tray = document.createElement("input"); tray.type = "checkbox"; tray.checked = state.close_to_tray;
     addField("Close button minimizes to system tray", tray);
+    group = settingsGroup(form, "Global shortcuts");
     const stopHk = document.createElement("input"); stopHk.type = "text"; stopHk.value = state.stop_hotkey;
     addField("Emergency STOP shortcut (e.g. Ctrl+Alt+Esc)", stopHk);
     const pttHk = document.createElement("input"); pttHk.type = "text"; pttHk.value = state.ptt_hotkey;
@@ -266,8 +274,15 @@ function renderGeneralSettings(root) {
     clearBtn.onclick = () => shell.clearHistory();
     actions.append(saveBtn, clearBtn);
     const status = document.createElement("p"); status.id = "generalStatus"; status.setAttribute("role", "status");
-    const paths = document.createElement("p");
-    paths.textContent = `Settings: ${state.paths.settings} | Database: ${state.paths.database} | Logs: ${state.paths.logs}`;
+    const paths = document.createElement("details");
+    const summary = document.createElement("summary"); summary.textContent = "Local data locations";
+    const locations = document.createElement("dl");
+    for (const [name,path] of Object.entries(state.paths)) {
+      const key = document.createElement("dt"); key.textContent = name;
+      const value = document.createElement("dd"); value.textContent = path;
+      locations.append(key,value);
+    }
+    paths.append(summary,locations);
     root.append(form, status, paths);
     form.onsubmit = e => {
       e.preventDefault();
@@ -281,29 +296,33 @@ function renderGeneralSettings(root) {
   });
 }
 function showTab(name) {
+  const changed = tab !== name;
   tab=name;
+  byId("sectionTitle").textContent = name;
+  if (changed) byId("options").parentElement.scrollTop = 0;
   for (const button of byId("tabs").children) button.setAttribute("aria-current",String(button.textContent===tab));
   const options=byId("options"); options.replaceChildren();
   if (name === "Appearance") {
+    const layout = document.createElement("div"); layout.className = "fieldGrid"; options.append(layout);
     const saveApp = patch => shell.setAppearance(JSON.stringify({
       reduce_motion: reduced, accent, intensity: gain, compact_mode: compactMode, ...patch
     }));
     const label=document.createElement("label"), check=document.createElement("input");
     check.type="checkbox"; check.checked=reduced; check.id="reduce";
     check.onchange=()=>saveApp({reduce_motion:check.checked});
-    label.append(check," Reduce motion"); options.append(label);
+    label.append(check,"Reduce motion"); layout.append(label);
     const speed=document.createElement("select"); speed.id="intensitySel";
     for (const [value,text] of [[0.5,"Low"],[1,"Normal"],[2,"High"]]) speed.add(new Option(text,value));
     speed.value=String(gain); speed.onchange=()=>saveApp({intensity:Number(speed.value)});
-    const speedLabel=document.createElement("label"); speedLabel.append("Animation intensity ",speed); options.append(speedLabel);
+    const speedLabel=document.createElement("label"); speedLabel.append("Animation intensity",speed);
     const accentSel=document.createElement("select"); accentSel.id="accentSel";
     for (const [value,text] of [["amber","Amber"],["teal","Teal"],["ice","Ice"]]) accentSel.add(new Option(text,value));
     accentSel.value=accent; accentSel.onchange=()=>saveApp({accent:accentSel.value});
-    const accentLabel=document.createElement("label"); accentLabel.append("Accent color ",accentSel); options.append(accentLabel);
+    const accentLabel=document.createElement("label"); accentLabel.append("Accent color",accentSel);
     const compactLabel=document.createElement("label"), compactCheck=document.createElement("input");
     compactCheck.type="checkbox"; compactCheck.checked=compactMode; compactCheck.id="compactCheck";
     compactCheck.onchange=()=>saveApp({compact_mode:compactCheck.checked});
-    compactLabel.append(compactCheck," Compact orb mode (hide side telemetry columns)"); options.append(compactLabel);
+    compactLabel.append(compactCheck,"Compact orb mode"); layout.append(compactLabel,accentLabel,speedLabel);
   } else if (name === "Providers") {
     renderProviderSettings(options);
   } else if (name === "Voice") {
@@ -314,12 +333,23 @@ function showTab(name) {
     desktopSettings(name,options);
 
 
-  } else options.textContent=descriptions[name];
+  }
 }
 for (const name of tabs) {
   const button=document.createElement("button"); button.textContent=name;
   button.onclick=()=>showTab(name); byId("tabs").append(button);
 }
+byId("tabs").onkeydown = event => {
+  const index = tabs.indexOf(event.target.textContent);
+  if (index < 0) return;
+  const next = {ArrowRight:(index+1)%tabs.length, ArrowDown:(index+1)%tabs.length,
+    ArrowLeft:(index+tabs.length-1)%tabs.length, ArrowUp:(index+tabs.length-1)%tabs.length,
+    Home:0, End:tabs.length-1}[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  byId("tabs").children[next].focus();
+  showTab(tabs[next]);
+};
 byId("settings").onclick=()=>{showTab(tab);byId("overlay").showModal();};
 byId("dismiss").onclick=()=>byId("overlay").close();
 setModel(model.value); setState("Idle"); setInterval(updateClock,1000);
@@ -338,9 +368,13 @@ new QWebChannel(qt.webChannelTransport, channel => {
   shell.generalChanged.connect(raw=>{
     const msg=JSON.parse(raw);
     if(byId("generalStatus"))byId("generalStatus").textContent=msg.status||"";
-    if(msg.state&&byId("stop"))byId("stop").textContent="■ STOP · "+msg.state.stop_hotkey;
+    if(msg.state&&byId("stop")){
+      byId("stop").textContent=msg.stopRegistered?"■ STOP · "+msg.state.stop_hotkey:"■ STOP";
+      byId("stop").title=msg.stopRegistered?"Global emergency stop":"Global shortcut unavailable. Use STOP.";
+    }
   });
   shell.historyCleared.connect(()=>{
+    cancelStream(); cancelLive(true); setState("Idle");
     transcript.replaceChildren();
     appendMessage("DOT","Conversation history cleared.");
   });

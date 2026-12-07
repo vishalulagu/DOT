@@ -1,11 +1,11 @@
 "use strict";
 let providers, providerState = {providers:[], active:"", fallback:false};
-let editing = "openai", turn = "", responseNode = null, sourceLabel = "", replyBuffer = "", speechBuf = "", speechStreaming = false;
+let editing = "openai", turn = "", responseNode = null, sourceLabel = "", replyBuffer = "", speechBuf = "", speechStreaming = false, speechStarted = false;
 const discovered = new Map();
-function cancelLive() {
+function cancelLive(stopVoice = false) {
   if (turn) providers.stop();
-  if (speechStreaming && typeof voice !== "undefined" && voice) voice.bargeIn();
-  turn = ""; responseNode = null; replyBuffer = ""; speechBuf = ""; speechStreaming = false;
+  if (stopVoice && typeof voice !== "undefined" && voice) voice.bargeIn();
+  turn = ""; responseNode = null; replyBuffer = ""; speechBuf = ""; speechStreaming = false; speechStarted = false;
 }
 function flushSpeechBuffer(force) {
   if (!speechStreaming || typeof voice === "undefined" || !voice) return;
@@ -32,7 +32,7 @@ function flushSpeechBuffer(force) {
   }
 }
 function startLive(text) {
-  turn = crypto.randomUUID(); responseNode = null; sourceLabel = ""; replyBuffer = ""; speechBuf = "";
+  turn = crypto.randomUUID(); responseNode = null; sourceLabel = ""; replyBuffer = ""; speechBuf = ""; speechStarted = false;
   speechStreaming = Boolean(
     typeof voice !== "undefined" &&
     voice &&
@@ -40,7 +40,6 @@ function startLive(text) {
     voiceState.settings.tts_enabled &&
     voiceState.settings.realtime_voice
   );
-  if (speechStreaming) voice.startSpeechStream();
   setState("Thinking"); providers.submit(turn,text);
 }
 function syncQuickSwitch() {
@@ -65,7 +64,10 @@ function syncQuickSwitch() {
 function connectProviders(bridge) {
   providers=bridge;
   bridge.updated.connect(raw=>{
-    providerState=JSON.parse(raw); syncQuickSwitch();
+    const firstLoad = !providerState.providers.length;
+    providerState=JSON.parse(raw);
+    if (firstLoad && providerState.active) editing=providerState.active;
+    syncQuickSwitch();
     if (byId("overlay").open && tab==="Providers") showTab(tab);
   });
   bridge.feedback.connect((id,kind,value)=>{
@@ -88,25 +90,29 @@ function connectProviders(bridge) {
       if (!responseNode) responseNode=appendMessage(sourceLabel,"");
       replyBuffer += value;
       renderMarkdown(responseNode, replyBuffer);
-      if (speechStreaming) { speechBuf += value; flushSpeechBuffer(false); }
+      if (speechStreaming) {
+        if (!speechStarted) { speechStarted = true; voice.startSpeechStream(); }
+        speechBuf += value;
+        flushSpeechBuffer(false);
+      }
       transcript.scrollTop=transcript.scrollHeight;
     }
     if (kind==="done" || kind==="error") {
       if (kind==="error") {
         appendMessage("DOT",value);
-        if (speechStreaming && typeof voice !== "undefined" && voice) voice.bargeIn();
+        if (speechStarted && typeof voice !== "undefined" && voice) voice.bargeIn();
       }
       byId("notice").textContent=kind==="error"?value:"Reply complete.";
       const spoken = kind === "done" ? replyBuffer : "";
-      const wasStreaming = speechStreaming;
-      turn=""; replyBuffer=""; speechStreaming=false;
-      if (kind === "done" && wasStreaming && typeof voice !== "undefined" && voice) {
+      if (kind === "done" && speechStreaming && typeof voice !== "undefined" && voice) {
+        if (!speechStarted && spoken.trim()) { speechStarted = true; voice.startSpeechStream(); }
         flushSpeechBuffer(true);
         voice.endSpeechStream();
       } else {
         setState("Idle");
         if (spoken && typeof voice !== "undefined" && voice) voice.speak(spoken);
       }
+      turn=""; replyBuffer=""; speechBuf=""; speechStreaming=false; speechStarted=false;
     }
   });
   bridge.refresh();
@@ -118,8 +124,9 @@ function renderProviderSettings(root) {
   const current=providerState.providers.find(p=>p.id===editing) ||
     {id:"new",name:"",url:"",model:"",models:[],enabled:false,temperature:null,max_tokens:1024};
   const form=document.createElement("form"); form.className="providerForm"; root.append(form);
+  let group=settingsGroup(form,"Connection");
   function labelField(label,el) {
-    const wrap=document.createElement("label"); wrap.append(label,el); form.append(wrap); return el;
+    const wrap=document.createElement("label"); wrap.append(label,el); group.append(wrap); return el;
   }
   function input(label,type,value) {
     const el=document.createElement("input"); el.type=type; el.autocomplete="off";
@@ -136,6 +143,7 @@ function renderProviderSettings(root) {
   const url=custom?input("Base URL","url",current.url):null;
   const key=input("API key · blank keeps saved key","password","");
   const headers=custom?input("Extra headers · JSON, stored in vault","password",""):null;
+  group=settingsGroup(form,"Model settings");
   const modelName=input("Model name","text",current.model);
   const suggestions=document.createElement("datalist"); suggestions.id="availableModels";
   modelName.setAttribute("list",suggestions.id); form.append(suggestions); populateModels(current.id);
@@ -143,10 +151,12 @@ function renderProviderSettings(root) {
   const temperature=input("Temperature","number",current.temperature);
   temperature.placeholder="Provider default"; temperature.min=0;temperature.max=1;temperature.step=0.05;
   const tokens=input("Max output tokens","number",current.max_tokens);tokens.min=1;tokens.max=131072;
+  group=settingsGroup(form,"Availability");
   const enabled=input("Enabled","checkbox",current.enabled);
   const active=input("Make active","checkbox",providerState.active===current.id);
   active.onchange=()=>{if(active.checked)enabled.checked=true;};
   const fallback=input("On network failure, send chat to next enabled provider","checkbox",providerState.fallback);
+  fallback.parentElement.className="wideField";
   const actions=document.createElement("div");actions.className="providerActions";form.append(actions);
   for(const [caption,action] of [["Save","save"],["Fetch models","models"],["Test connection","test"]]) {
     const btn=document.createElement("button");btn.textContent=caption;
