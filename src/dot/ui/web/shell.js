@@ -2,7 +2,7 @@
 const byId = id => document.getElementById(id);
 const globe = createGlobe(byId("globe"));
 const states = byId("state"), model = byId("model"), transcript = byId("transcript");
-let shell, reduced = false, minimized = false, gain = 1, stream = 0;
+let shell, reduced = false, minimized = false, gain = 1, accent = "amber", compactMode = false, stream = 0;
 let sample = 0, tab = "Providers";
 const eventTimes = [Date.now()];
 const activity = ["Desktop initialized"];
@@ -104,23 +104,86 @@ const tabs = ["Providers","Voice","Permissions","Appearance","General","Logs"];
 const descriptions = {
   General:"Desktop tools and local voice run on-device. Provider chat and optional Edge TTS use configured endpoints.",
 };
+function applyAppearance(cfg) {
+  reduced = Boolean(cfg.reduce_motion);
+  accent = cfg.accent || "amber";
+  gain = Number(cfg.intensity) || 1;
+  compactMode = Boolean(cfg.compact_mode);
+  document.body.dataset.accent = accent;
+  document.body.classList.toggle("compact", compactMode);
+  setState(states.value);
+  if (byId("reduce")) byId("reduce").checked = reduced;
+  if (byId("accentSel")) byId("accentSel").value = accent;
+  if (byId("intensitySel")) byId("intensitySel").value = String(gain);
+  if (byId("compactCheck")) byId("compactCheck").checked = compactMode;
+}
+function renderGeneralSettings(root) {
+  shell.generalState(raw => {
+    if (tab !== "General" || !root.isConnected) return;
+    const state = JSON.parse(raw);
+    root.replaceChildren();
+    const form = document.createElement("form"); form.className = "providerForm";
+    function addField(caption, el) {
+      const wrap = document.createElement("label"); wrap.append(caption, el); form.append(wrap); return el;
+    }
+    const pin = document.createElement("input"); pin.type = "checkbox"; pin.checked = state.always_on_top;
+    addField("Always on top", pin);
+    const tray = document.createElement("input"); tray.type = "checkbox"; tray.checked = state.close_to_tray;
+    addField("Close button minimizes to system tray", tray);
+    const stopHk = document.createElement("input"); stopHk.type = "text"; stopHk.value = state.stop_hotkey;
+    addField("Emergency STOP shortcut (e.g. Ctrl+Alt+Esc)", stopHk);
+    const pttHk = document.createElement("input"); pttHk.type = "text"; pttHk.value = state.ptt_hotkey;
+    addField("Push-to-Talk shortcut (e.g. Ctrl+Alt+Space)", pttHk);
+    const actions = document.createElement("div"); actions.className = "providerActions"; form.append(actions);
+    const saveBtn = document.createElement("button"); saveBtn.type = "submit"; saveBtn.textContent = "Save general settings";
+    const clearBtn = document.createElement("button"); clearBtn.type = "button"; clearBtn.textContent = "Clear conversation history";
+    clearBtn.onclick = () => shell.clearHistory();
+    actions.append(saveBtn, clearBtn);
+    const status = document.createElement("p"); status.id = "generalStatus"; status.setAttribute("role", "status");
+    const paths = document.createElement("p");
+    paths.textContent = `Settings: ${state.paths.settings} | Database: ${state.paths.database} | Logs: ${state.paths.logs}`;
+    root.append(form, status, paths);
+    form.onsubmit = e => {
+      e.preventDefault();
+      shell.configureGeneral(JSON.stringify({
+        always_on_top: pin.checked,
+        close_to_tray: tray.checked,
+        stop_hotkey: stopHk.value.trim(),
+        ptt_hotkey: pttHk.value.trim()
+      }));
+    };
+  });
+}
 function showTab(name) {
   tab=name;
   for (const button of byId("tabs").children) button.setAttribute("aria-current",String(button.textContent===tab));
   const options=byId("options"); options.replaceChildren();
   if (name === "Appearance") {
+    const saveApp = patch => shell.setAppearance(JSON.stringify({
+      reduce_motion: reduced, accent, intensity: gain, compact_mode: compactMode, ...patch
+    }));
     const label=document.createElement("label"), check=document.createElement("input");
     check.type="checkbox"; check.checked=reduced; check.id="reduce";
-    check.onchange=()=>shell.setReduced(check.checked);
+    check.onchange=()=>saveApp({reduce_motion:check.checked});
     label.append(check," Reduce motion"); options.append(label);
-    const speed=document.createElement("select");
+    const speed=document.createElement("select"); speed.id="intensitySel";
     for (const [value,text] of [[0.5,"Low"],[1,"Normal"],[2,"High"]]) speed.add(new Option(text,value));
-    speed.value=String(gain); speed.onchange=()=>{gain=Number(speed.value);setState(states.value);};
-    const speedLabel=document.createElement("label"); speedLabel.append("Preview intensity ",speed); options.append(speedLabel);
+    speed.value=String(gain); speed.onchange=()=>saveApp({intensity:Number(speed.value)});
+    const speedLabel=document.createElement("label"); speedLabel.append("Animation intensity ",speed); options.append(speedLabel);
+    const accentSel=document.createElement("select"); accentSel.id="accentSel";
+    for (const [value,text] of [["amber","Amber"],["teal","Teal"],["ice","Ice"]]) accentSel.add(new Option(text,value));
+    accentSel.value=accent; accentSel.onchange=()=>saveApp({accent:accentSel.value});
+    const accentLabel=document.createElement("label"); accentLabel.append("Accent color ",accentSel); options.append(accentLabel);
+    const compactLabel=document.createElement("label"), compactCheck=document.createElement("input");
+    compactCheck.type="checkbox"; compactCheck.checked=compactMode; compactCheck.id="compactCheck";
+    compactCheck.onchange=()=>saveApp({compact_mode:compactCheck.checked});
+    compactLabel.append(compactCheck," Compact orb mode (hide side telemetry columns)"); options.append(compactLabel);
   } else if (name === "Providers") {
     renderProviderSettings(options);
   } else if (name === "Voice") {
     renderVoiceSettings(options);
+  } else if (name === "General") {
+    renderGeneralSettings(options);
   } else if (name === "Permissions" || name === "Logs") {
     desktopSettings(name,options);
 
@@ -144,6 +207,17 @@ new QWebChannel(qt.webChannelTransport, channel => {
     if (byId("reduce")) byId("reduce").checked=value;
   }
   motion(shell.reduced); shell.reducedChanged.connect(motion);
+  shell.appearanceState(raw=>applyAppearance(JSON.parse(raw)));
+  shell.appearanceChanged.connect(raw=>applyAppearance(JSON.parse(raw)));
+  shell.generalChanged.connect(raw=>{
+    const msg=JSON.parse(raw);
+    if(byId("generalStatus"))byId("generalStatus").textContent=msg.status||"";
+    if(msg.state&&byId("stop"))byId("stop").textContent="■ STOP · "+msg.state.stop_hotkey;
+  });
+  shell.historyCleared.connect(()=>{
+    transcript.replaceChildren();
+    appendMessage("DOT","Conversation history cleared.");
+  });
   shell.pausedChanged.connect(value=>{minimized=value;globe.pause(value);});
   shell.ready();
 });

@@ -13,7 +13,6 @@ from dot.core.agent import direct_call, propose
 from dot.platform.desktop import guard_paths, telemetry
 from dot.providers.client import ProviderError
 from dot.providers.runtime import conversation
-from dot.security.audit import Journal
 from dot.security.permissions import Blocked, Permissions, Risk, checked_root
 from dot.tools.registry import TOOLS, Context, validated
 from dot.ui.provider_bridge import ProviderBridge
@@ -29,7 +28,7 @@ class DesktopBridge(QObject):
         super().__init__(providers)
         self.providers = providers
         self.hwnd = hwnd
-        self.journal = Journal(providers.path.with_name("desktop.sqlite3"))
+        self.journal = providers.journal
         self.pending: tuple[str, asyncio.Future[bool]] | None = None
         self.task: asyncio.Task[None] | None = None
         self.hotkey = False
@@ -49,7 +48,9 @@ class DesktopBridge(QObject):
                 "policy": self.context.permissions.model_dump(),
                 "tools": {k: v.risk for k, v in TOOLS.items()},
                 "hotkey": self.hotkey,
+                "stopHotkey": self.providers.settings.stop_hotkey,
                 "audit": self.journal.recent(),
+                "history": self.journal.recent_messages(40),
             }
         )
 
@@ -155,12 +156,19 @@ class DesktopBridge(QObject):
             else:
                 raise Blocked("Use a desktop command or /do followed by your request.")
             completed = []
+            outputs = []
             for name, args in calls:
                 # Yield between proposals so STOP can discard the remainder.
                 await asyncio.sleep(0)
                 result = await self.perform(text, name, args, direct is not None)
                 self.activity.emit("result", result[:12000])
+                outputs.append(result[:12000])
                 completed.append(name)
+            if completed:
+                self.journal.add_message("user", "YOU", text)
+                self.journal.add_message(
+                    "desktop", "DOT · Desktop", "\n".join(outputs)[:12000]
+                )
             if profile and completed:
                 prompt = (
                     "Reply briefly in the user's language. These tools completed: "

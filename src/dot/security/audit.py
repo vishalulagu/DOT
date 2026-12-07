@@ -15,6 +15,7 @@ class Journal:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, timestamp INTEGER, tool TEXT, args TEXT, result TEXT);
             CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY, body TEXT NOT NULL, due INTEGER, notified INTEGER DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, timestamp INTEGER, role TEXT NOT NULL, author TEXT NOT NULL, content TEXT NOT NULL);
             """)
 
     def connect(self) -> sqlite3.Connection:
@@ -78,3 +79,25 @@ class Journal:
                     (int(time.time()),),
                 )
             ]
+
+    def add_message(self, role: str, author: str, content: str) -> None:
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT INTO messages(timestamp,role,author,content) VALUES(?,?,?,?)",
+                (int(time.time()), role, author, content),
+            )
+
+    def recent_messages(self, limit: int = 40) -> list[dict[str, str]]:
+        with closing(self.connect()) as db:
+            rows = db.execute(
+                "SELECT role,author,content FROM messages ORDER BY id DESC LIMIT ?",
+                (max(1, min(200, limit)),),
+            ).fetchall()
+        return [
+            {"role": r[0], "author": r[1], "content": r[2]}
+            for r in reversed(rows)
+        ]
+
+    def clear_messages(self) -> None:
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM messages")

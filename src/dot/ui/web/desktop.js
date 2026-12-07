@@ -21,10 +21,16 @@ function spark(id, history, value, maximum) {
 function connectDesktop(bridge) {
   desktop=bridge;
   desktop.configuration(raw=>{
-    const registered=JSON.parse(raw).hotkey;
-    byId("stop").textContent=registered?"■ STOP · Ctrl+Alt+Esc":"■ STOP";
+    const cfg=JSON.parse(raw);
+    const registered=cfg.hotkey;
+    const label=cfg.stopHotkey||"Ctrl+Alt+Esc";
+    byId("stop").textContent=registered?"■ STOP · "+label:"■ STOP";
     byId("stop").title=registered?"Global emergency stop":"Global shortcut unavailable. Use STOP.";
     if(!registered)record("Global STOP shortcut unavailable");
+    if(Array.isArray(cfg.history)&&cfg.history.length){
+      transcript.replaceChildren();
+      for(const msg of cfg.history)appendMessage(msg.author||msg.role,msg.content);
+    }
   });
   bridge.snapshot.connect(raw=>{
     const {stats:s,timers}=JSON.parse(raw);
@@ -85,7 +91,21 @@ function desktopSettings(name,root) {
       more.onclick=()=>desktop.auditPage(offset,raw=>appendRows(JSON.parse(raw)));
       if(!list.children.length)list.textContent="No desktop actions recorded.";
       const session=document.createElement("p");session.textContent=activity.join(" · ");
-      root.append(session,list,more);return;
+      const eventsHeading=document.createElement("h3");eventsHeading.textContent="Application log (redacted events)";
+      const eventsList=document.createElement("ul");eventsList.className="logEvents";
+      root.append(session,list,more,eventsHeading,eventsList);
+      if(shell&&shell.logEntries){
+        shell.logEntries(rawEntries=>{
+          const rows=JSON.parse(rawEntries);
+          if(!rows.length){const li=document.createElement("li");li.textContent="No diagnostic events recorded.";eventsList.append(li);return;}
+          for(const entry of rows){
+            const li=document.createElement("li");
+            li.textContent=`${entry.time} · ${entry.level} · ${entry.event}`;
+            eventsList.append(li);
+          }
+        });
+      }
+      return;
     }
     const form=document.createElement("form");form.className="desktopPolicy";
     function field(title,control){

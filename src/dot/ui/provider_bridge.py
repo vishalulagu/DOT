@@ -13,6 +13,7 @@ from dot.config.settings import Settings, save
 from dot.providers.client import Message, ProviderError
 from dot.providers.profiles import Profile
 from dot.providers.runtime import conversation, open_provider, update_credentials
+from dot.security.audit import Journal
 
 
 class ProviderBridge(QObject):
@@ -24,9 +25,14 @@ class ProviderBridge(QObject):
         super().__init__(parent)
         self.path = path
         self.settings = settings
+        self.journal = Journal(path.with_name("desktop.sqlite3"))
         self.tasks: set[asyncio.Task[None]] = set()
         self.turn: asyncio.Task[None] | None = None
-        self.history: list[Message] = []
+        self.history: list[Message] = [
+            {"role": m["role"], "content": m["content"]}
+            for m in self.journal.recent_messages(20)
+            if m["role"] in {"user", "assistant"}
+        ]
 
     def persist(self, **changes: Any) -> None:
         updated = Settings.model_validate({**self.settings.model_dump(), **changes})
@@ -178,6 +184,8 @@ class ProviderBridge(QObject):
             if not reply:
                 raise ProviderError("Provider completed without reply text.")
             self.history = messages[-19:] + [{"role": "assistant", "content": reply}]
+            self.journal.add_message("user", "YOU", text)
+            self.journal.add_message("assistant", source or primary.name, reply)
             self.streamed.emit(turn_id, "done", "")
         except (
             ProviderError,

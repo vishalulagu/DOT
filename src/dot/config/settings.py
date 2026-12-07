@@ -30,6 +30,13 @@ class Settings(BaseModel):
     permissions: Permissions = Field(default_factory=Permissions)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     reduce_motion: bool = False
+    accent: str = Field(default="amber", pattern=r"^(amber|teal|ice)$")
+    intensity: float = Field(default=1.0, ge=0.5, le=2.0)
+    compact_mode: bool = False
+    always_on_top: bool = False
+    close_to_tray: bool = False
+    stop_hotkey: str = Field(default="Ctrl+Alt+Esc", max_length=64)
+    ptt_hotkey: str = Field(default="Ctrl+Alt+Space", max_length=64)
     providers: list[Profile] = Field(default_factory=defaults, max_length=64)
     active: str = ""
     fallback: bool = False

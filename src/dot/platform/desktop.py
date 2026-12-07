@@ -23,25 +23,59 @@ HOTKEY_PTT_ID = 0x4408
 FILE_READ_ATTRIBUTES = 0x0080
 FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 
+_MODIFIERS = {
+    "alt": win32con.MOD_ALT,
+    "ctrl": win32con.MOD_CONTROL,
+    "control": win32con.MOD_CONTROL,
+    "shift": win32con.MOD_SHIFT,
+    "win": win32con.MOD_WIN,
+}
+_KEYS: dict[str, int] = {
+    "esc": win32con.VK_ESCAPE,
+    "escape": win32con.VK_ESCAPE,
+    "space": win32con.VK_SPACE,
+    **{f"f{n}": getattr(win32con, f"VK_F{n}") for n in range(1, 13)},
+    **{chr(c): c for c in range(ord("A"), ord("Z") + 1)},
+    **{chr(c): c for c in range(ord("0"), ord("9") + 1)},
+}
 
-def register_stop(hwnd: int) -> bool:
+
+def parse_hotkey(spec: str) -> tuple[int, int]:
+    """Parse a global shortcut like 'Ctrl+Alt+Esc' into (Win32 modifiers, vk)."""
+    parts = [p.strip().lower() for p in spec.split("+") if p.strip()]
+    if len(parts) < 2:
+        raise ValueError("Shortcut requires at least one modifier and one key.")
+    mods = 0x4000  # MOD_NOREPEAT
+    for mod in parts[:-1]:
+        if mod not in _MODIFIERS:
+            raise ValueError(f"Unsupported modifier: {mod}")
+        mods |= _MODIFIERS[mod]
+    key = parts[-1]
+    if key not in _KEYS:
+        raise ValueError(f"Unsupported key: {key}")
+    return mods, _KEYS[key]
+
+
+def register_hotkey(hwnd: int, hotkey_id: int, spec: str) -> bool:
+    try:
+        mods, vk = parse_hotkey(spec)
+    except ValueError:
+        return False
     return bool(
-        ctypes.windll.user32.RegisterHotKey(
-            wintypes.HWND(hwnd), HOTKEY_ID, 0x4003, win32con.VK_ESCAPE
-        )
+        ctypes.windll.user32.RegisterHotKey(wintypes.HWND(hwnd), hotkey_id, mods, vk)
     )
+
+
+def register_stop(hwnd: int, spec: str = "Ctrl+Alt+Esc") -> bool:
+    return register_hotkey(hwnd, HOTKEY_ID, spec)
 
 
 def unregister_stop(hwnd: int) -> None:
     ctypes.windll.user32.UnregisterHotKey(wintypes.HWND(hwnd), HOTKEY_ID)
 
 
-def register_ptt(hwnd: int) -> bool:
-    return bool(
-        ctypes.windll.user32.RegisterHotKey(
-            wintypes.HWND(hwnd), HOTKEY_PTT_ID, 0x4003, win32con.VK_SPACE
-        )
-    )
+def register_ptt(hwnd: int, spec: str = "Ctrl+Alt+Space") -> bool:
+    return register_hotkey(hwnd, HOTKEY_PTT_ID, spec)
 
 
 def unregister_ptt(hwnd: int) -> None:

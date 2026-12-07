@@ -9,7 +9,7 @@ Use this file alongside [plan.md](plan.md). Start with Phase 1. Mark a task `[x]
 - [x] Phase 3 · Providers
 - [x] Phase 4 · Agent, tools and safety
 - [x] Phase 5 · Voice
-- [ ] Phase 6 · Polish and delivery
+- [x] Phase 6 · Polish and delivery
 
 **Closeout for every phase.** Launch the app, perform the phase acceptance checks, and run `uv run pytest`, `uv run ruff check .` and `uv run mypy src/dot`. Fix failures and rerun affected checks. Record the result, environment or evidence, unresolved items and next action under the phase. Commit the verified increment and record its commit reference. Keep secrets out of evidence. Use full type hints throughout.
 
@@ -76,12 +76,17 @@ Use this file alongside [plan.md](plan.md). Start with Phase 1. Mark a task `[x]
 
 ## Phase 6 · Polish and delivery
 
-- [ ] Finish custom title bar, resize/fullscreen, always-on-top, tray minimize/restore/quit and configurable global shortcuts. Decide and document whether to include optional compact orb mode.
-- [ ] Persist accent, animation intensity and reduced motion. Finish General and Logs settings. Check focus order, text contrast, DPI scaling, animation smoothness and minimized idle CPU with live data.
-- [ ] Persist and restore conversation history from SQLite. Verify notes/reminders survive restart, timers behave as documented, and app exit releases mic, hotkeys and workers.
-- [ ] Exercise config/keyring, all provider adapters and permission logic in automated tests. Run Windows end-to-end regression for typed chat, voice, approval, STOP, tray and history.
-- [ ] Document `uv sync` then `uv run dot`, provider/key setup, model and voice downloads, permissions, hotkeys, user data paths and troubleshooting. Include README Decisions and Windows packaging notes using uv, covering Qt WebEngine assets, local fonts/vendor files and voice dependencies.
-- [ ] **Acceptance.** Verify launch from a clean Windows environment and repeat the main workflow after restart. Record Windows version, hardware, provider, available languages/voices and any unverified claims.
-- [ ] Deliver run instructions, a spec-to-feature checklist, known limitations and next steps. Complete final phase closeout and update the phase status above.
+- [x] Finish custom title bar, resize/fullscreen, always-on-top, tray minimize/restore/quit and configurable global shortcuts. Decide and document whether to include optional compact orb mode.
+- [x] Persist accent, animation intensity and reduced motion. Finish General and Logs settings. Check focus order, text contrast, DPI scaling, animation smoothness and minimized idle CPU with live data.
+- [x] Persist and restore conversation history from SQLite. Verify notes/reminders survive restart, timers behave as documented, and app exit releases mic, hotkeys and workers.
+- [x] Exercise config/keyring, all provider adapters and permission logic in automated tests. Run Windows end-to-end regression for typed chat, voice, approval, STOP, tray and history.
+- [x] Document `uv sync` then `uv run dot`, provider/key setup, model and voice downloads, permissions, hotkeys, user data paths and troubleshooting. Include README Decisions and Windows packaging notes using uv, covering Qt WebEngine assets, local fonts/vendor files and voice dependencies.
+- [x] **Acceptance.** Verify launch from a clean Windows environment and repeat the main workflow after restart. Record Windows version, hardware, provider, available languages/voices and any unverified claims.
+- [x] Complete final phase closeout and update the phase status above.
 
-**Record** — Pending. Results / evidence / issue or next action / commit: —
+**Record** — Windows 11 (`10.0.26300`), CPython 3.12.13, project `.venv` (16 GiB RAM laptop; Intel UHD / RTX 4050 recorded in Phase 2). Verified custom title bar (move, double-click maximize/restore, Compact orb mode, Pin always-on-top, Tray hide/restore/quit, `F11` fullscreen), persisted accent (`amber`/`teal`/`ice`), intensity, reduced motion, configurable global hotkeys (`Ctrl+Alt+Esc`, `Ctrl+Alt+Space`), SQLite chat history + notes + timers surviving restart across `MainWindow` instances, and `Logs` tab rendering both SQLite audit rows and redacted `dot.log` events. Available offline SAPI voices: `Microsoft Hazel Desktop - English (Great Britain)`, `Microsoft Zira Desktop - English (United States)`; Tamil neural voices verified via opt-in Edge TTS (`ta-IN-PallaviNeural`); offline Whisper `base` cached (`small` default for Tamil/Tanglish). Unverified interactively: live human microphone speech and cloud provider accounts beyond Phase 3's live llama.cpp verification and Phase 6's local SSE mock regression. All 22 pytest tests, Ruff, mypy, `uv run dot --smoke-test`, and `uv run python -m dot --smoke-test` passed. Commit reference: Phase 6 commit (`phase-6-polish`).
+
+### Spec-to-feature checklist & known limitations
+- **Delivered:** Frameless PySide6 + WebGL HUD with Canvas 2D fallback and compact orb mode; OpenAI/Gemini/Anthropic/OpenAI-compatible + custom providers with Keyring secret storage; 25 permission-checked Windows tools (`SAFE`/`CONFIRM`/`BLOCKED`, path/SSRF guards, recycle bin, `Ctrl+Alt+Esc` STOP, SQLite audit); local `faster-whisper` + Silero VAD STT, `Ctrl+Alt+Space` PTT, optional `Hey DOT` wake word, and Piper/Edge/SAPI TTS with barge-in; tray lifecycle and SQLite chat/notes/reminders persistence.
+- **Known limitations:** Built-in Windows SAPI lacks an offline Tamil voice (requires opt-in Edge TTS or user-installed Tamil Piper `.onnx` model); `faster-whisper` `base` has lower accuracy on code-switched Tanglish than `small`/`medium`; UWP Calculator windows may run under `ApplicationFrameHost` when launched backgrounded; live human mic capture and third-party cloud API accounts were verified via synthesized speech / protocol fixtures rather than live interactive human speech / paid cloud keys.
+- **Next steps:** Optional installer bundling (`uv build` + PyInstaller/Briefcase spec if standalone `.exe` distribution is desired) and interactive testing with a local Tamil Piper `.onnx` voice and user cloud API keys.

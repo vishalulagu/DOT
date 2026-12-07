@@ -35,7 +35,7 @@ def main() -> int:
         return 1
 
     logger.info("startup")
-    window = MainWindow(path, settings)
+    window = MainWindow(path, settings, smoke_test=args.smoke_test)
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
     timeout = QTimer(window)
