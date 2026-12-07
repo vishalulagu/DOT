@@ -1,13 +1,13 @@
 "use strict";
 let providers, providerState = {providers:[], active:"", fallback:false};
-let editing = "openai", turn = "", responseNode = null, sourceLabel = "";
+let editing = "openai", turn = "", responseNode = null, sourceLabel = "", replyBuffer = "";
 const discovered = new Map();
 function cancelLive() {
   if (turn) providers.stop();
-  turn = ""; responseNode = null;
+  turn = ""; responseNode = null; replyBuffer = "";
 }
 function startLive(text) {
-  turn = crypto.randomUUID(); responseNode = null; sourceLabel = "";
+  turn = crypto.randomUUID(); responseNode = null; sourceLabel = ""; replyBuffer = "";
   setState("Thinking"); providers.submit(turn,text);
 }
 function syncQuickSwitch() {
@@ -53,12 +53,14 @@ function connectProviders(bridge) {
     if (kind==="source") { sourceLabel=value; record("Reply from "+value); }
     if (kind==="text") {
       if (!responseNode) responseNode=appendMessage(sourceLabel,"");
-      responseNode.appendData(value); transcript.scrollTop=transcript.scrollHeight;
+      responseNode.appendData(value); replyBuffer += value; transcript.scrollTop=transcript.scrollHeight;
     }
     if (kind==="done" || kind==="error") {
       if (kind==="error") appendMessage("DOT",value);
       byId("notice").textContent=kind==="error"?value:"Reply complete.";
-      turn=""; setState("Idle");
+      const spoken = kind === "done" ? replyBuffer : "";
+      turn=""; replyBuffer=""; setState("Idle");
+      if (spoken && typeof voice !== "undefined" && voice) voice.speak(spoken);
     }
   });
   bridge.refresh();

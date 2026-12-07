@@ -1,6 +1,6 @@
 # DOT
 
-Windows desktop assistant, Phase 4. The HUD streams real conversations from a selected provider, displays live system telemetry and reminders, and runs permission-checked desktop tools. A local preview remains available without credentials. Microphone capture and speech belong to Phase 5.
+Windows desktop assistant, Phase 5. The HUD streams real conversations from a selected provider, displays live system telemetry and reminders, runs permission-checked desktop tools, and supports local voice input and TTS playback. Window/tray lifecycle and history persistence belong to Phase 6.
 
 ## Run
 
@@ -30,11 +30,18 @@ Live verification used a temporary local llama.cpp server with a real TinyStorie
 - Risky actions require per-call confirmation bound to the exact resolved target. Press **STOP** or the global `Ctrl+Alt+Esc` shortcut to cancel active generation, terminate running tool processes and discard queued actions.
 - Timestamped redacted tool audit records, notes and reminders persist in `%LOCALAPPDATA%\DOT\desktop.sqlite3`, and recent actions are browsable in Settings → Logs.
 
+## Voice
+
+- Open Settings → Voice to select input/output devices, Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3-turbo`), language (`Auto-detect`, `English`, `Tamil`), optional **Hey DOT** wake word, and TTS voice/speed.
+- Click **Download Whisper model** once to cache the selected `faster-whisper` weights locally for offline transcription with Silero VAD utterance boundaries.
+- Use **Mic off / Mic on** for continuous VAD listening, **Hold to talk** in the footer, or the global `Ctrl+Alt+Space` shortcut for push-to-talk. When **Hey DOT** is unavailable (no cached local model or mic), push-to-talk remains active as the fallback.
+- TTS prefers local Piper `.onnx` voices in `%LOCALAPPDATA%\DOT\voices\piper`, falls back to Edge TTS (including Tamil neural voices) only when **Allow network Edge TTS** is enabled, and otherwise uses offline Windows SAPI / `pyttsx3`. Typing in the command bar, speaking with the mic active, or pressing **STOP** interrupts playback immediately.
+
 ## Decisions
 
 - The local WebEngine profile is ephemeral. Requests are restricted to the packaged shell assets and Qt's WebChannel script. The HUD bridge signals readiness, shares minimized state and saves the reduced-motion preference.
 - Windows Credential Manager is the selected secret backend. JSON settings accept declared nonsecret fields only. Preferences are atomically replaced. An invalid file is preserved so the user can repair or rename it.
-- Settings live in `%LOCALAPPDATA%\DOT\settings.json`; rotating event logs are under `%LOCALAPPDATA%\DOT\Logs`; tool audit records, notes and reminders live in `%LOCALAPPDATA%\DOT\desktop.sqlite3`. Logs serialize allowlisted event names only. Microphone capture and speech belong to Phase 5.
+- Settings live in `%LOCALAPPDATA%\DOT\settings.json`; rotating event logs are under `%LOCALAPPDATA%\DOT\Logs`; tool audit records, notes and reminders live in `%LOCALAPPDATA%\DOT\desktop.sqlite3`. Logs serialize allowlisted event names only. Window/tray polish and chat history persistence belong to Phase 6.
 - The Qt event loop hosts asyncio through qasync. Check [the tracker](to-do.md) for verification and remaining phases.
 
 ## HUD assets

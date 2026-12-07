@@ -194,7 +194,9 @@ async def test_file_tools_and_path_security(desktop: DesktopBridge) -> None:
         with pytest.raises(Blocked):
             await desktop.perform("read", "read_file", {"path": bad}, True)
     assert direct_call("open notepad") == ("open_app", {"app": "notepad"})
+    assert direct_call("Open notepad.") == ("open_app", {"app": "notepad"})
     assert direct_call("list files in downloads") == ("list_files", {"path": "Downloads"})
+    assert direct_call("List files in downloads.") == ("list_files", {"path": "Downloads"})
     assert direct_call('delete "C:\\temp\\a.txt"') == (
         "delete_file",
         {"path": "C:\\temp\\a.txt"},

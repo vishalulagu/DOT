@@ -9,11 +9,12 @@ from dot.tools.registry import TOOLS
 
 
 def direct_call(text: str) -> tuple[str, dict[str, Any]] | None:
-    if text.casefold() in {"open notepad", "open calculator"}:
-        return "open_app", {"app": text.casefold().split()[1]}
-    if text.casefold() == "list files in downloads":
+    normalized = text.strip().rstrip(".!?")
+    if normalized.casefold() in {"open notepad", "open calculator"}:
+        return "open_app", {"app": normalized.casefold().split()[1]}
+    if normalized.casefold() == "list files in downloads":
         return "list_files", {"path": "Downloads"}
-    if match := re.fullmatch(r"(?:recycle|delete) (.+)", text, re.IGNORECASE):
+    if match := re.fullmatch(r"(?:recycle|delete) (.+)", normalized, re.IGNORECASE):
         return "delete_file", {"path": match[1].strip('"')}
     if text.startswith("/tool "):
         name, _, args = text[6:].strip().partition(" ")

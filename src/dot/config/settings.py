@@ -8,9 +8,27 @@ from dot.providers.profiles import Profile, defaults
 from dot.security.permissions import Permissions
 
 
+class VoiceSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    input_device: str = Field(default="", max_length=256)
+    output_device: str = Field(default="", max_length=256)
+    stt_model: str = Field(
+        default="small",
+        pattern=r"^(tiny|base|small|medium|large-v3-turbo)$",
+    )
+    language: str = Field(default="auto", pattern=r"^(auto|en|ta)$")
+    wake_word: bool = False
+    tts_enabled: bool = True
+    tts_engine: str = Field(default="auto", pattern=r"^(auto|piper|edge|pyttsx3)$")
+    tts_voice: str = Field(default="", max_length=256)
+    tts_speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    network_tts: bool = False
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     permissions: Permissions = Field(default_factory=Permissions)
+    voice: VoiceSettings = Field(default_factory=VoiceSettings)
     reduce_motion: bool = False
     providers: list[Profile] = Field(default_factory=defaults, max_length=64)
     active: str = ""

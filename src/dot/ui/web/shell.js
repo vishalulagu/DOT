@@ -33,7 +33,8 @@ function updateClock() {
   const t = new Date();
   byId("clock").textContent = t.toLocaleTimeString([], {hour12:false});
   if (!reduced) sample++;
-  chart("wave",states.value === "Listening" || states.value === "Speaking" ? 1 : 0, sample,false);
+  if (typeof drawVoiceWave === "function" && voice) drawVoiceWave();
+  else chart("wave",states.value === "Listening" || states.value === "Speaking" ? 1 : 0, sample,false);
   const events = byId("eventsChart"), bars = events.getContext("2d");
   events.width = events.clientWidth; events.height = events.clientHeight;
   while (eventTimes.length && eventTimes[0] < Date.now()-60000) eventTimes.shift();
@@ -48,9 +49,12 @@ function updateClock() {
 }
 function setState(value) {
   states.value=value; globe.update(value,reduced,gain);
-  const listening = value === "Listening";
-  byId("mic").textContent = listening ? "Mic preview on" : "Mic off";
-  byId("mic").setAttribute("aria-pressed",String(listening)); updateClock();
+  if (byId("mic") && (!voice || !voiceState.listening)) {
+    const listening = value === "Listening";
+    byId("mic").textContent = listening ? "Mic on" : "Mic off";
+    byId("mic").setAttribute("aria-pressed",String(listening));
+  }
+  updateClock();
 }
 function cancelStream() { clearInterval(stream); stream = 0; }
 function appendMessage(author,text) {
@@ -64,11 +68,9 @@ function appendMessage(author,text) {
 function setModel(name) {
   model.value=name; byId("activeModel").textContent=name;
 }
-byId("command").onsubmit = event => {
-  event.preventDefault();
-  const input=byId("input"), text=input.value.trim();
+function submitCommand(text) {
   if (!text) return;
-  cancelStream(); cancelLive(); appendMessage("YOU",text); input.value=""; input.focus();
+  cancelStream(); cancelLive(); appendMessage("YOU",text);
   if (desktopCommand(text)) { setState("Thinking"); desktop.submit(text); return; }
   desktop.cancelTurn();
   if (providerState.active) { startLive(text); return; }
@@ -81,16 +83,26 @@ byId("command").onsubmit = event => {
     content.textContent=reply.slice(0,++count*3); transcript.scrollTop=transcript.scrollHeight;
     if (count*3>=reply.length) { cancelStream(); setState("Idle"); byId("notice").textContent=reply; }
   },100);
+}
+byId("command").onsubmit = event => {
+  event.preventDefault();
+  const input=byId("input"), text=input.value.trim();
+  if (!text) return;
+  input.value=""; input.focus();
+  submitCommand(text);
 };
+byId("input").addEventListener("keydown", ()=>{ if (voice) voice.bargeIn(); });
 states.onchange=()=>{cancelStream();setState(states.value);};
-byId("mic").onclick=()=>{cancelStream();setState(states.value==="Listening"?"Idle":"Listening");};
+byId("mic").onclick=()=>{cancelStream(); if (voice) voice.toggleMic(); else setState(states.value==="Listening"?"Idle":"Listening");};
+byId("ptt").onpointerdown=()=>{ if (voice) voice.startPtt(); };
+byId("ptt").onpointerup=()=>{ if (voice) voice.stopPtt(); };
+byId("ptt").onpointercancel=()=>{ if (voice) voice.stopPtt(); };
 byId("stop").onclick=()=>{desktop.stop();};
 model.onchange=()=>{const option=model.selectedOptions[0]; providers.activate(option.dataset.provider || "",option.text);};
 byId("timerToggle").onclick=()=>{byId("input").value='/tool remind {"seconds":300,"text":"Timer finished"}';byId("input").focus();};
 const tabs = ["Providers","Voice","Permissions","Appearance","General","Logs"];
 const descriptions = {
-  Voice:"Mic preview drives the listening animation. Audio capture is offline.",
-  General:"Desktop tools run locally. Provider chat sends messages to your selected endpoint.",
+  General:"Desktop tools and local voice run on-device. Provider chat and optional Edge TTS use configured endpoints.",
 };
 function showTab(name) {
   tab=name;
@@ -107,6 +119,8 @@ function showTab(name) {
     const speedLabel=document.createElement("label"); speedLabel.append("Preview intensity ",speed); options.append(speedLabel);
   } else if (name === "Providers") {
     renderProviderSettings(options);
+  } else if (name === "Voice") {
+    renderVoiceSettings(options);
   } else if (name === "Permissions" || name === "Logs") {
     desktopSettings(name,options);
 
@@ -124,6 +138,7 @@ new QWebChannel(qt.webChannelTransport, channel => {
   shell=channel.objects.shell;
   connectProviders(channel.objects.providers);
   connectDesktop(channel.objects.desktop);
+  connectVoice(channel.objects.voice);
   function motion(value) {
     reduced=value; setState(states.value);
     if (byId("reduce")) byId("reduce").checked=value;

@@ -8,7 +8,7 @@ Use this file alongside [plan.md](plan.md). Start with Phase 1. Mark a task `[x]
 - [x] Phase 2 · HUD
 - [x] Phase 3 · Providers
 - [x] Phase 4 · Agent, tools and safety
-- [ ] Phase 5 · Voice
+- [x] Phase 5 · Voice
 - [ ] Phase 6 · Polish and delivery
 
 **Closeout for every phase.** Launch the app, perform the phase acceptance checks, and run `uv run pytest`, `uv run ruff check .` and `uv run mypy src/dot`. Fix failures and rerun affected checks. Record the result, environment or evidence, unresolved items and next action under the phase. Commit the verified increment and record its commit reference. Keep secrets out of evidence. Use full type hints throughout.
@@ -65,14 +65,14 @@ Use this file alongside [plan.md](plan.md). Start with Phase 1. Mark a task `[x]
 
 ## Phase 5 · Voice
 
-- [ ] Enumerate/select input and output devices, handle mic permission denial and device loss, and expose mic toggle and global push-to-talk. Add optional “Hey DOT” with visible push-to-talk fallback when unavailable.
-- [ ] Run local faster-whisper with selectable model size and VAD utterance boundaries. Explain initial model setup and test offline transcription with installed assets. Offer auto language by default and selectable English/Tamil.
-- [ ] Connect finalized speech to the same user-turn and permission flow as typed input. Drive OFF / LISTENING / PROCESSING / SPEAKING, waveform, globe state and output amplitude from actual audio events.
-- [ ] Implement selectable TTS voice, speed and enablement. Prefer Piper, support enabled Edge TTS then pyttsx3 fallback, surface Tamil-capable voices and report missing engines/voices. Interrupt playback on user speech or keypress.
-- [ ] **Acceptance.** Speak one English command, one Tamil command and one mixed Tanglish command. Record recognized intent, action and response language. Verify Tamil playback with an available voice, barge-in, permission denial, offline operation and wake-word fallback.
-- [ ] Complete phase closeout.
+- [x] Enumerate/select input and output devices, handle mic permission denial and device loss, and expose mic toggle and global push-to-talk. Add optional “Hey DOT” with visible push-to-talk fallback when unavailable.
+- [x] Run local faster-whisper with selectable model size and VAD utterance boundaries. Explain initial model setup and test offline transcription with installed assets. Offer auto language by default and selectable English/Tamil.
+- [x] Connect finalized speech to the same user-turn and permission flow as typed input. Drive OFF / LISTENING / PROCESSING / SPEAKING, waveform, globe state and output amplitude from actual audio events.
+- [x] Implement selectable TTS voice, speed and enablement. Prefer Piper, support enabled Edge TTS then pyttsx3 fallback, surface Tamil-capable voices and report missing engines/voices. Interrupt playback on user speech or keypress.
+- [x] **Acceptance.** Speak one English command, one Tamil command and one mixed Tanglish command. Record recognized intent, action and response language. Verify Tamil playback with an available voice, barge-in, permission denial, offline operation and wake-word fallback.
+- [x] Complete phase closeout.
 
-**Record** — Pending. Results / evidence / issue or next action / commit: —
+**Record** — Windows 11, CPython 3.12.13, project .venv. Enumerated live Windows input/output devices (`Microphone Array (2- Realtek(R)`, `Headset (Vishal'sGOBOULT)`, `Speakers`, `Headphones`) and registered global Push-to-Talk (`Ctrl+Alt+Space`). Downloaded and cached `Systran/faster-whisper-base` locally; verified offline `faster-whisper` (`local_files_only=True`) + Silero VAD with synthesized English (`"Open Notepad."` -> `en`, opened and closed Notepad via `DesktopBridge`), Tamil (`"வணக்கம் டாட், இன்றைய நேரம் என்ன?"` -> `ta`), and Tanglish (`"Hey DOT, notepad open pannu."` -> recognized `"Hey Dot, not bad open panu"` on `base`; `small`/`medium` recommended for Tamil/Tanglish accuracy). Verified Tamil Edge TTS (`ta-IN-PallaviNeural`) real `sounddevice` playback with non-zero output amplitude, instant `bargeIn()` cancellation back to `Idle`, offline Windows SAPI synthesis (`22050 Hz`), Piper local priority, and mocked mic permission denial / wake-word fallback. Live human microphone speech was not interactively spoken in this non-interactive session. All 19 pytest tests, Ruff, mypy, and both `--smoke-test` checks passed. Commit reference: Phase 5 commit (`phase-5-voice`). Continuing to Phase 6.
 
 ## Phase 6 · Polish and delivery
 

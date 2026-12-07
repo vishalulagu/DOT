@@ -1,0 +1,369 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import numpy as np
+from PySide6.QtCore import QObject, Signal, Slot
+
+from dot.config.settings import VoiceSettings
+from dot.ui.provider_bridge import ProviderBridge
+from dot.voice.audio import (
+    AudioUnavailable,
+    MicCapture,
+    UtteranceTracker,
+    chunk_amplitude,
+    list_devices,
+    play_pcm,
+)
+from dot.voice.stt import (
+    ModelNotInstalled,
+    available_models,
+    download_model,
+    extract_wake_command,
+    is_model_cached,
+    transcribe,
+)
+from dot.voice.tts import TtsUnavailable, available_voices, synthesize
+
+
+class VoiceBridge(QObject):
+    updated = Signal(str)
+    stateChanged = Signal(str)
+    amplitudeChanged = Signal(float)
+    transcriptReady = Signal(str, str)
+    statusChanged = Signal(str)
+
+    def __init__(self, providers: ProviderBridge, parent: QObject) -> None:
+        super().__init__(parent)
+        self.providers = providers
+        self.ptt_hotkey = False
+        self.mic_task: asyncio.Task[None] | None = None
+        self.speak_task: asyncio.Task[None] | None = None
+        self.download_task: asyncio.Task[None] | None = None
+        self.speak_cancel = asyncio.Event()
+        self.capture: MicCapture | None = None
+        self.ptt_active = False
+        self.ptt_chunks: list[np.ndarray] = []
+        self.state = "Idle"
+
+    @property
+    def voice_settings(self) -> VoiceSettings:
+        return self.providers.settings.voice
+
+    def _emit_state(self, value: str) -> None:
+        self.state = value
+        self.stateChanged.emit(value)
+
+    def _wake_ready(self) -> tuple[bool, str]:
+        cfg = self.voice_settings
+        if not cfg.wake_word:
+            return False, "Wake word off — use Mic toggle or Push-to-Talk."
+        if not is_model_cached(cfg.stt_model):
+            return (
+                False,
+                f"Hey DOT unavailable until Whisper '{cfg.stt_model}' is downloaded; use Push-to-Talk.",
+            )
+        if not list_devices().inputs:
+            return False, "Hey DOT unavailable without a microphone; use typed input."
+        return True, f"Hey DOT active (local '{cfg.stt_model}'); Push-to-Talk ready."
+
+    @Slot()
+    def refresh(self) -> None:
+        devices = list_devices()
+        models = available_models()
+        voices = available_voices(self.voice_settings.network_tts)
+        wake_ok, wake_note = self._wake_ready()
+        payload: dict[str, Any] = {
+            "settings": self.voice_settings.model_dump(),
+            "devices": {"inputs": devices.inputs, "outputs": devices.outputs},
+            "models": models,
+            "voices": [
+                {
+                    "id": v.id,
+                    "label": v.label,
+                    "engine": v.engine,
+                    "language": v.language,
+                    "local": v.local,
+                }
+                for v in voices
+            ],
+            "pttHotkey": self.ptt_hotkey,
+            "wakeAvailable": wake_ok,
+            "wakeNote": wake_note,
+            "listening": self.mic_task is not None and not self.mic_task.done(),
+            "pttActive": self.ptt_active,
+        }
+        self.updated.emit(json.dumps(payload))
+
+    @Slot(str, result=str)
+    def configure(self, raw: str) -> str:
+        try:
+            updated = VoiceSettings.model_validate_json(raw)
+            self.providers.persist(voice=updated)
+            self.refresh()
+            return "Voice settings saved."
+        except (ValueError, OSError):
+            return "Invalid voice settings."
+
+    @Slot(str)
+    def downloadModel(self, size: str) -> None:
+        if self.download_task and not self.download_task.done():
+            return
+        self.statusChanged.emit(
+            f"Downloading Whisper '{size}' for offline transcription..."
+        )
+        self.download_task = self.providers.launch(self._download(size))
+
+    async def _download(self, size: str) -> None:
+        try:
+            await download_model(size)
+            self.statusChanged.emit(f"Whisper '{size}' is ready for offline use.")
+            self.refresh()
+        except (OSError, RuntimeError, ValueError, TimeoutError):
+            self.statusChanged.emit(
+                f"Failed to download Whisper '{size}'. Check your connection and disk space."
+            )
+
+    @Slot()
+    def toggleMic(self) -> None:
+        if self.mic_task and not self.mic_task.done():
+            self.stopListening()
+            return
+        self.bargeIn()
+        self.ptt_active = False
+        self.mic_task = self.providers.launch(self._listen_loop())
+
+    @Slot()
+    def startPtt(self) -> None:
+        if self.ptt_active:
+            return
+        self.stopListening()
+        self.bargeIn()
+        self.ptt_active = True
+        self.ptt_chunks = []
+        self.mic_task = self.providers.launch(self._ptt_loop())
+        self.refresh()
+
+    @Slot()
+    def stopPtt(self) -> None:
+        if not self.ptt_active:
+            return
+        self.ptt_active = False
+        if self.capture:
+            self.capture.close()
+        self.refresh()
+
+    @Slot()
+    def togglePtt(self) -> None:
+        if self.ptt_active:
+            self.stopPtt()
+        else:
+            self.startPtt()
+
+    @Slot()
+    def bargeIn(self) -> None:
+        """Immediately stop TTS playback when user speaks or types."""
+        self.speak_cancel.set()
+        if self.speak_task and not self.speak_task.done():
+            self.speak_task.cancel()
+        self.amplitudeChanged.emit(0.0)
+        if self.state == "Speaking":
+            self._emit_state(
+                "Listening"
+                if self.mic_task and not self.mic_task.done()
+                else "Idle"
+            )
+
+    @Slot()
+    def stopAll(self) -> None:
+        self.stopListening()
+        self.bargeIn()
+        self._emit_state("Idle")
+
+    def stopListening(self) -> None:
+        self.ptt_active = False
+        if self.mic_task and not self.mic_task.done():
+            self.mic_task.cancel()
+        self.mic_task = None
+        if self.capture:
+            self.capture.close()
+            self.capture = None
+        self.amplitudeChanged.emit(0.0)
+        if self.state == "Listening":
+            self._emit_state("Idle")
+        self.refresh()
+
+    def shutdown_sync(self) -> None:
+        self.stopAll()
+
+    async def _ptt_loop(self) -> None:
+        cap = MicCapture(self.voice_settings.input_device)
+        self.capture = cap
+        try:
+            cap.start(asyncio.get_running_loop())
+            self._emit_state("Listening")
+            self.statusChanged.emit("Push-to-Talk listening...")
+            while self.ptt_active:
+                try:
+                    chunk = await asyncio.wait_for(cap.read(), 0.1)
+                except TimeoutError:
+                    continue
+                self.ptt_chunks.append(chunk)
+                self.amplitudeChanged.emit(chunk_amplitude(chunk))
+                if len(self.ptt_chunks) >= 900:
+                    break
+        except asyncio.CancelledError:
+            return
+        except AudioUnavailable as exc:
+            self.statusChanged.emit(str(exc))
+            self._emit_state("Idle")
+            return
+        finally:
+            self.ptt_active = False
+            cap.close()
+            if self.capture is cap:
+                self.capture = None
+            self.amplitudeChanged.emit(0.0)
+
+        if self.ptt_chunks:
+            audio = np.concatenate(self.ptt_chunks)
+            self.ptt_chunks.clear()
+            await self._process_utterance(audio)
+        else:
+            self._emit_state("Idle")
+        self.refresh()
+
+    async def _listen_loop(self) -> None:
+        cap = MicCapture(self.voice_settings.input_device)
+        self.capture = cap
+        cfg = self.voice_settings
+        tracker = UtteranceTracker()
+        wake_ok, wake_note = self._wake_ready()
+        if cfg.wake_word and not wake_ok:
+            self.statusChanged.emit(wake_note)
+        awake = not (cfg.wake_word and wake_ok)
+        try:
+            cap.start(asyncio.get_running_loop())
+            self._emit_state("Listening")
+            self.refresh()
+            while True:
+                chunk = await cap.read()
+                if self.state == "Speaking":
+                    if tracker.is_speech(chunk):
+                        self.bargeIn()
+                    else:
+                        continue
+                self.amplitudeChanged.emit(chunk_amplitude(chunk))
+                utterance = tracker.feed(chunk)
+                if utterance is None:
+                    continue
+                if not awake:
+                    result = await transcribe(
+                        utterance,
+                        model_size=cfg.stt_model,
+                        language=cfg.language,
+                        allow_download=False,
+                    )
+                    matched, cmd = extract_wake_command(result.text)
+                    if not matched:
+                        continue
+                    if not cmd:
+                        awake = True
+                        self.statusChanged.emit("Hey DOT heard — speak your command.")
+                        continue
+                    self._emit_state("Thinking")
+                    self.transcriptReady.emit(cmd, result.language)
+                    awake = False
+                    continue
+                sent = await self._process_utterance(utterance)
+                if cfg.wake_word and wake_ok:
+                    awake = False
+                if not sent and self.state != "Speaking":
+                    self._emit_state("Listening")
+        except asyncio.CancelledError:
+            return
+        except (AudioUnavailable, ModelNotInstalled) as exc:
+            self.statusChanged.emit(str(exc))
+        finally:
+            cap.close()
+            if self.capture is cap:
+                self.capture = None
+            self.amplitudeChanged.emit(0.0)
+            if self.mic_task == asyncio.current_task():
+                self.mic_task = None
+                self._emit_state("Idle")
+                self.refresh()
+
+    async def _process_utterance(self, audio: np.ndarray) -> bool:
+        if len(audio) < 3200:
+            self.statusChanged.emit("Speech too short.")
+            self._emit_state("Idle")
+            return False
+        cfg = self.voice_settings
+        self._emit_state("Thinking")
+        self.amplitudeChanged.emit(0.0)
+        try:
+            result = await transcribe(
+                audio,
+                model_size=cfg.stt_model,
+                language=cfg.language,
+                allow_download=False,
+            )
+            if not result.text:
+                self.statusChanged.emit("No speech recognized.")
+                self._emit_state("Idle")
+                return False
+            self.statusChanged.emit(
+                f"Heard ({result.language or cfg.language}): {result.text[:60]}"
+            )
+            self.transcriptReady.emit(result.text, result.language)
+            return True
+        except ModelNotInstalled as exc:
+            self.statusChanged.emit(str(exc))
+            self._emit_state("Idle")
+            return False
+        except (OSError, RuntimeError, ValueError):
+            self.statusChanged.emit("Local transcription failed.")
+            self._emit_state("Idle")
+            return False
+
+    @Slot(str)
+    def speak(self, text: str) -> None:
+        cleaned = text.strip()
+        if not cleaned or not self.voice_settings.tts_enabled:
+            return
+        self.bargeIn()
+        self.speak_cancel = asyncio.Event()
+        self.speak_task = self.providers.launch(self._speak_async(cleaned))
+
+    async def _speak_async(self, text: str) -> None:
+        cancel = self.speak_cancel
+        try:
+            self._emit_state("Speaking")
+            samples, rate, _engine, note = await synthesize(text, self.voice_settings)
+            if note:
+                self.statusChanged.emit(note)
+            if cancel.is_set():
+                return
+            await play_pcm(
+                samples,
+                rate,
+                self.voice_settings.output_device,
+                cancel,
+                lambda amp: self.amplitudeChanged.emit(amp),
+            )
+        except asyncio.CancelledError:
+            return
+        except (TtsUnavailable, AudioUnavailable) as exc:
+            self.statusChanged.emit(str(exc))
+        finally:
+            self.amplitudeChanged.emit(0.0)
+            if self.speak_task == asyncio.current_task():
+                self.speak_task = None
+                self._emit_state(
+                    "Listening"
+                    if self.mic_task and not self.mic_task.done()
+                    else "Idle"
+                )

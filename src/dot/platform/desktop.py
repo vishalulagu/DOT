@@ -19,6 +19,7 @@ from dot.security.permissions import Blocked
 
 SYSTEM = Path(os.environ["SystemRoot"]) / "System32"
 HOTKEY_ID = 0x4407
+HOTKEY_PTT_ID = 0x4408
 FILE_READ_ATTRIBUTES = 0x0080
 FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 
@@ -35,9 +36,26 @@ def unregister_stop(hwnd: int) -> None:
     ctypes.windll.user32.UnregisterHotKey(wintypes.HWND(hwnd), HOTKEY_ID)
 
 
+def register_ptt(hwnd: int) -> bool:
+    return bool(
+        ctypes.windll.user32.RegisterHotKey(
+            wintypes.HWND(hwnd), HOTKEY_PTT_ID, 0x4003, win32con.VK_SPACE
+        )
+    )
+
+
+def unregister_ptt(hwnd: int) -> None:
+    ctypes.windll.user32.UnregisterHotKey(wintypes.HWND(hwnd), HOTKEY_PTT_ID)
+
+
 def is_stop_message(address: int) -> bool:
     msg = wintypes.MSG.from_address(address)
     return msg.message == win32con.WM_HOTKEY and msg.wParam == HOTKEY_ID
+
+
+def is_ptt_message(address: int) -> bool:
+    msg = wintypes.MSG.from_address(address)
+    return msg.message == win32con.WM_HOTKEY and msg.wParam == HOTKEY_PTT_ID
 
 
 def open_notepad(path: Path | None = None) -> None:

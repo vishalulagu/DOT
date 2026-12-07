@@ -24,9 +24,17 @@ from PySide6.QtWidgets import (
 )
 
 from dot.config.settings import Settings
-from dot.platform.desktop import is_stop_message, register_stop, unregister_stop
+from dot.platform.desktop import (
+    is_ptt_message,
+    is_stop_message,
+    register_ptt,
+    register_stop,
+    unregister_ptt,
+    unregister_stop,
+)
 from dot.ui.desktop_bridge import DesktopBridge
 from dot.ui.provider_bridge import ProviderBridge
+from dot.ui.voice_bridge import VoiceBridge
 
 WEB = Path(__file__).parent / "web"
 ASSETS = frozenset(
@@ -37,6 +45,7 @@ ASSETS = frozenset(
         "shell.js",
         "providers.js",
         "desktop.js",
+        "voice.js",
         "globe.js",
         "globe-gpu.js",
         "land.js",
@@ -134,9 +143,15 @@ class MainWindow(QMainWindow):
         self.bridge.preferenceRequested.connect(self.save_motion)
         self.providers = ProviderBridge(path, settings, self.channel)
         self.desktop = DesktopBridge(self.providers, int(self.winId()))
+        self.voice = VoiceBridge(self.providers, self.channel)
         self.desktop.hotkey = register_stop(int(self.winId()))
+        self.voice.ptt_hotkey = register_ptt(int(self.winId()))
+        self.desktop.activity.connect(
+            lambda kind, _: self.voice.stopAll() if kind == "stop" else None
+        )
         self.channel.registerObject("desktop", self.desktop)
         self.channel.registerObject("providers", self.providers)
+        self.channel.registerObject("voice", self.voice)
         self.channel.registerObject("shell", self.bridge)
         self.page.setWebChannel(self.channel)
 
@@ -144,11 +159,18 @@ class MainWindow(QMainWindow):
         if hasattr(self, "desktop") and is_stop_message(int(message)):
             self.desktop.stop()
             return True, 0
+        if hasattr(self, "voice") and is_ptt_message(int(message)):
+            self.voice.togglePtt()
+            return True, 0
         return super().nativeEvent(eventType, message)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.desktop.cancel()
         self.desktop.timer.stop()
+        if hasattr(self, "voice"):
+            self.voice.shutdown_sync()
+            if self.voice.ptt_hotkey:
+                unregister_ptt(int(self.winId()))
         if self.desktop.hotkey:
             unregister_stop(int(self.winId()))
         super().closeEvent(event)

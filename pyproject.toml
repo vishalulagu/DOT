@@ -8,15 +8,21 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "edge-tts>=7.4.2",
+    "faster-whisper>=1.2.1",
     "httpx>=0.29.0",
     "keyring>=25.7.0",
+    "numpy>=2.5.5",
+    "piper-tts>=1.9.0",
     "platformdirs>=4.14.9",
     "psutil>=7.2.2",
     "pydantic>=2.14.4",
     "pyside6>=6.12.1",
+    "pyttsx3>=2.99",
     "pywin32>=312",
     "qasync>=0.28.0",
     "send2trash>=2.2.0",
+    "sounddevice>=0.5.6",
 ]
 
 [project.scripts]

@@ -1,0 +1,275 @@
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import numpy as np
+import sounddevice as sd  # type: ignore[import-untyped]
+from faster_whisper import vad as whisper_vad  # type: ignore[import-untyped]
+
+SAMPLE_RATE = 16000
+BLOCK_SAMPLES = 512  # 32 ms at 16 kHz
+
+
+class AudioUnavailable(RuntimeError):
+    """Raised when an audio input or output device cannot be opened."""
+
+
+class DeviceLost(AudioUnavailable):
+    """Raised when an active audio stream is disconnected or errors mid-stream."""
+
+
+@dataclass(frozen=True)
+class DeviceList:
+    inputs: list[str]
+    outputs: list[str]
+
+
+def list_devices() -> DeviceList:
+    """Enumerate available Windows audio input and output device names."""
+    inputs: list[str] = []
+    outputs: list[str] = []
+    try:
+        hostapis = sd.query_hostapis()
+        default_api = int(sd.default.hostapi) if hostapis else 0
+        for dev in sd.query_devices():
+            if dev.get("hostapi") != default_api:
+                continue
+            name = str(dev.get("name", "")).strip()
+            if not name:
+                continue
+            if int(dev.get("max_input_channels", 0)) > 0 and name not in inputs:
+                inputs.append(name)
+            if int(dev.get("max_output_channels", 0)) > 0 and name not in outputs:
+                outputs.append(name)
+    except (sd.PortAudioError, OSError, ValueError):
+        return DeviceList([], [])
+    return DeviceList(inputs, outputs)
+
+
+def resolve_device(name: str, kind: Literal["input", "output"]) -> int | None:
+    """Resolve a configured device name to a sounddevice index or None for default."""
+    if not name:
+        return None
+    channel_key = "max_input_channels" if kind == "input" else "max_output_channels"
+    try:
+        hostapis = sd.query_hostapis()
+        default_api = int(sd.default.hostapi) if hostapis else 0
+        for idx, dev in enumerate(sd.query_devices()):
+            if (
+                dev.get("hostapi") == default_api
+                and str(dev.get("name", "")).strip() == name
+                and int(dev.get(channel_key, 0)) > 0
+            ):
+                return idx
+    except (sd.PortAudioError, OSError, ValueError) as exc:
+        raise AudioUnavailable(f"Audio {kind} devices are unavailable.") from exc
+    raise DeviceLost(f"Selected {kind} device '{name}' is disconnected.")
+
+
+class UtteranceTracker:
+    """Detect speech onset and end-of-utterance boundaries using Silero VAD."""
+
+    def __init__(
+        self,
+        *,
+        threshold: float = 0.45,
+        silence_blocks: int = 24,
+        min_speech_blocks: int = 6,
+        max_blocks: int = 750,
+        model: Any | None = None,
+    ) -> None:
+        self.threshold = threshold
+        self.silence_blocks = silence_blocks
+        self.min_speech_blocks = min_speech_blocks
+        self.max_blocks = max_blocks
+        self.model = model or whisper_vad.get_vad_model()
+        self.preroll: deque[np.ndarray] = deque(maxlen=10)
+        self.window: deque[np.ndarray] = deque(maxlen=8)
+        self.captured: list[np.ndarray] = []
+        self.speaking = False
+        self.speech_count = 0
+        self.silent_count = 0
+        self.step = 0
+
+    def reset(self) -> None:
+        self.preroll.clear()
+        self.window.clear()
+        self.captured.clear()
+        self.speaking = False
+        self.speech_count = 0
+        self.silent_count = 0
+        self.step = 0
+
+    def is_speech(self, chunk: np.ndarray) -> bool:
+        self.window.append(chunk)
+        self.step += 1
+        if self.step % 2 != 0 and len(self.window) < 4:
+            return float(np.sqrt(np.mean(chunk * chunk))) > 0.03
+        audio = np.concatenate(list(self.window))
+        probs = self.model(audio, num_samples=BLOCK_SAMPLES)
+        return bool(len(probs) and float(probs[-1]) >= self.threshold)
+
+    def feed(self, chunk: np.ndarray) -> np.ndarray | None:
+        """Process one 512-sample chunk; return finalized utterance audio if complete."""
+        speech = self.is_speech(chunk)
+        if not self.speaking:
+            self.preroll.append(chunk)
+            if speech:
+                self.speaking = True
+                self.captured = list(self.preroll)
+                self.speech_count = 1
+                self.silent_count = 0
+            return None
+
+        self.captured.append(chunk)
+        if speech:
+            self.speech_count += 1
+            self.silent_count = 0
+        else:
+            self.silent_count += 1
+
+        if (
+            self.silent_count >= self.silence_blocks
+            or len(self.captured) >= self.max_blocks
+        ):
+            audio = (
+                np.concatenate(self.captured)
+                if self.speech_count >= self.min_speech_blocks
+                else None
+            )
+            self.reset()
+            return audio
+        return None
+
+
+def chunk_amplitude(chunk: np.ndarray) -> float:
+    """Return normalized RMS amplitude in [0.0, 1.0]."""
+    if len(chunk) == 0:
+        return 0.0
+    rms = float(np.sqrt(np.mean(np.square(chunk, dtype=np.float32))))
+    return min(1.0, max(0.0, rms * 7.5))
+
+
+class MicCapture:
+    """Async microphone stream feeding 32ms mono 16kHz float32 chunks."""
+
+    def __init__(self, device_name: str = "") -> None:
+        self.device_name = device_name
+        self.stream: Any | None = None
+        self.queue: asyncio.Queue[np.ndarray | BaseException | None] = asyncio.Queue(
+            maxsize=128
+        )
+        self.loop: asyncio.AbstractEventLoop | None = None
+
+    def start(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+        dev_idx = resolve_device(self.device_name, "input")
+
+        def callback(
+            indata: np.ndarray, frames: int, time_info: Any, status: Any
+        ) -> None:
+            if not self.loop or self.loop.is_closed():
+                return
+            if status and getattr(status, "input_underflow", False):
+                pass
+            sample = np.array(indata[:, 0], dtype=np.float32, copy=True)
+            self.loop.call_soon_threadsafe(self._push, sample)
+
+        def finished() -> None:
+            if self.loop and not self.loop.is_closed():
+                self.loop.call_soon_threadsafe(self._push, None)
+
+        try:
+            self.stream = sd.InputStream(
+                samplerate=SAMPLE_RATE,
+                channels=1,
+                dtype="float32",
+                blocksize=BLOCK_SAMPLES,
+                device=dev_idx,
+                callback=callback,
+                finished_callback=finished,
+            )
+            self.stream.start()
+        except (sd.PortAudioError, OSError, ValueError) as exc:
+            self.close()
+            message = str(exc).lower()
+            if "permission" in message or "access" in message or "denied" in message:
+                raise AudioUnavailable(
+                    "Microphone access denied. Enable microphone permission in Windows Settings."
+                ) from exc
+            raise AudioUnavailable(
+                "Microphone unavailable or disconnected. Check your input device."
+            ) from exc
+
+    def _push(self, item: np.ndarray | BaseException | None) -> None:
+        if self.queue.full():
+            try:
+                self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            self.queue.put_nowait(item)
+        except asyncio.QueueFull:
+            pass
+
+    async def read(self) -> np.ndarray:
+        item = await self.queue.get()
+        if item is None:
+            raise DeviceLost("Microphone disconnected.")
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def close(self) -> None:
+        if self.stream is not None:
+            try:
+                self.stream.stop()
+                self.stream.close()
+            except (sd.PortAudioError, OSError):
+                pass
+            self.stream = None
+
+
+async def play_pcm(
+    samples: np.ndarray,
+    sample_rate: int,
+    device_name: str,
+    cancel: asyncio.Event,
+    on_amplitude: Callable[[float], None],
+) -> bool:
+    """Play mono float32 PCM audio with real-time amplitude updates and barge-in."""
+    if len(samples) == 0 or cancel.is_set():
+        return False
+    mono = np.asarray(samples, dtype=np.float32).reshape(-1)
+    dev_idx = resolve_device(device_name, "output")
+    block = max(256, int(sample_rate * 0.032))
+    loop = asyncio.get_running_loop()
+
+    def _worker() -> bool:
+        try:
+            with sd.OutputStream(
+                samplerate=sample_rate,
+                channels=1,
+                dtype="float32",
+                device=dev_idx,
+            ) as out:
+                for start in range(0, len(mono), block):
+                    if cancel.is_set():
+                        return False
+                    chunk = mono[start : start + block]
+                    amp = chunk_amplitude(chunk)
+                    loop.call_soon_threadsafe(on_amplitude, amp)
+                    out.write(chunk.reshape(-1, 1))
+                return not cancel.is_set()
+        except (sd.PortAudioError, OSError, ValueError) as exc:
+            raise DeviceLost(
+                "Audio output device unavailable or disconnected."
+            ) from exc
+        finally:
+            loop.call_soon_threadsafe(on_amplitude, 0.0)
+
+    return await asyncio.to_thread(_worker)

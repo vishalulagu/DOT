@@ -2,7 +2,7 @@
 let desktop, approvalId = "";
 const cpuHistory = [], networkHistory = [];
 function desktopCommand(text) {
-  return /^(?:open (?:notepad|calculator)$|list files in downloads$|(?:delete|recycle) .+)/i.test(text) || text.startsWith("/tool ") || text.startsWith("/do ");
+  return /^(?:open (?:notepad|calculator)[.!?]?$|list files in downloads[.!?]?$|(?:delete|recycle) .+)/i.test(text.trim()) || text.startsWith("/tool ") || text.startsWith("/do ");
 }
 function spark(id, history, value, maximum) {
   history.push(value);
@@ -57,7 +57,10 @@ function connectDesktop(bridge) {
   byId("abort").onclick=()=>bridge.stop();
   bridge.activity.connect((kind,text)=>{
     if(kind==="status")record(text);
-    if(kind==="result" || kind==="reminder")appendMessage(kind==="result"?"DOT · Desktop":"Reminder",text);
+    if(kind==="result" || kind==="reminder"){
+      appendMessage(kind==="result"?"DOT · Desktop":"Reminder",text);
+      if(typeof voice!=="undefined"&&voice&&text&&text.length<=400)voice.speak(text);
+    }
     if(kind==="idle")setState("Idle");
     if(kind==="stop"){cancelStream();cancelLive();setState("Idle");record(text);}
   });
