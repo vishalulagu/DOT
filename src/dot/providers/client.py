@@ -2,7 +2,7 @@ import json
 import os
 import platform
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -14,6 +14,39 @@ from dot.providers.profiles import Profile
 
 Message = dict[str, str]
 Tool = dict[str, Any]
+
+
+def normalize_history(
+    messages: Sequence[Message], limit: int = 20
+) -> list[Message]:
+    """Keep alternating non-empty user/assistant turns starting on a user turn."""
+    merged: list[Message] = []
+    for item in messages:
+        role = item.get("role", "")
+        content = item.get("content", "")
+        if role not in {"user", "assistant"} or not isinstance(content, str) or not content.strip():
+            continue
+        if merged and merged[-1]["role"] == role:
+            merged[-1] = {"role": role, "content": merged[-1]["content"] + "\n\n" + content}
+        elif merged or role == "user":
+            merged.append({"role": role, "content": content})
+    if limit > 0 and len(merged) > limit:
+        merged = merged[-limit:]
+    if merged and merged[0]["role"] == "assistant":
+        merged = merged[1:]
+    return merged
+
+
+def build_messages(
+    history: Sequence[Message], prompt: str, limit: int = 20
+) -> list[Message]:
+    """Append the current user prompt onto normalized conversation history."""
+    messages = normalize_history(history, limit=limit)
+    if messages and messages[-1]["role"] == "user":
+        messages[-1] = {"role": "user", "content": messages[-1]["content"] + "\n\n" + prompt}
+    else:
+        messages.append({"role": "user", "content": prompt})
+    return messages
 SYSTEM_PROMPT = (
     "Your name is DOT, a high-precision Windows 10/11 desktop assistant operating inside a local HUD.\n\n"
     "LANGUAGE POLICY:\n"
@@ -21,7 +54,7 @@ SYSTEM_PROMPT = (
     "- Mirror the user's choice among English, Tanglish, and Tamil consistently.\n"
     "- Use another language ONLY if the user explicitly writes or speaks in that language. Never drift into unrelated languages.\n\n"
     "EXECUTION & HONESTY HARNESS:\n"
-    "- Propose tool calls ONLY for actions explicitly requested in the current user turn.\n"
+    "- Use conversation history to resolve follow-ups, pronouns (like 'it'/'that'), and replies to your clarifications; never re-execute completed past actions unless requested again.\n"
     "- Never fabricate file contents, paths, metrics, or tool outcomes. Never claim an action succeeded without a confirmed observation.\n"
     "- If required details (path, target folder, file name, or parameters) are missing or ambiguous, ask one brief clarifying question instead of guessing.\n"
     "- Respect Windows permission policies (Scoped, Ask, Full Access) and user approvals; if an action is blocked or declined, state why clearly and offer a safe next step.\n\n"

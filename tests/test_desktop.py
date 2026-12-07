@@ -10,8 +10,9 @@ import pytest
 from PySide6.QtCore import QCoreApplication
 
 from dot.config.settings import Settings
+from dot.core import agent
 from dot.core.agent import direct_call
-from dot.providers.client import Chunk, runtime_system_prompt
+from dot.providers.client import Chunk, normalize_history, runtime_system_prompt
 from dot.providers.profiles import defaults
 from dot.security.permissions import (
     AccessMode,
@@ -229,6 +230,14 @@ async def test_file_tools_and_path_security(desktop: DesktopBridge) -> None:
     assert direct_call("Open notepad.") == ("open_app", {"app": "notepad"})
     assert direct_call("list files in downloads") == ("list_files", {"path": "Downloads"})
     assert direct_call("List files in downloads.") == ("list_files", {"path": "Downloads"})
+    assert direct_call(r"delete C:\work\folder!") == (
+        "delete_file",
+        {"path": r"C:\work\folder!"},
+    )
+    assert direct_call(r'read file "C:\work\note.txt".') == (
+        "read_file",
+        {"path": r"C:\work\note.txt"},
+    )
     assert direct_call('delete "C:\\temp\\a.txt"') == (
         "delete_file",
         {"path": "C:\\temp\\a.txt"},
@@ -276,6 +285,7 @@ async def test_notes_reminders_and_web_ssrf(
         "http://example.com",
         "https://user:pass@example.com",
         "https://example.com:8443/path",
+        "https://example.com:invalid/path",
         "https://example.com/#frag",
     ]:
         with pytest.raises(Blocked):
@@ -294,9 +304,8 @@ async def test_ask_and_full_access_modes_enforce_critical_path_rules(
     desktop: DesktopBridge, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = Path(desktop.context.permissions.roots[0])
-    outside_dir = root.parent / "system_scope_test"
-    outside_dir.mkdir(exist_ok=True)
-    try:
+    with TemporaryDirectory(dir=root.parent) as outside:
+        outside_dir = Path(outside)
         # 1. ASK mode allows outside roots, but ALWAYS requires confirmation even for list_files.
         assert "ask" in desktop.setAccessMode("ask").lower()
         prompts: list[str] = []
@@ -374,13 +383,6 @@ async def test_ask_and_full_access_modes_enforce_critical_path_rules(
                 {"path": str(Path.home() / ".ssh" / "id_rsa")},
                 True,
             )
-    finally:
-        for child in sorted(outside_dir.rglob("*"), reverse=True):
-            if child.is_file():
-                child.unlink()
-            elif child.is_dir():
-                child.rmdir()
-        outside_dir.rmdir()
 
 
 @pytest.mark.asyncio
@@ -417,3 +419,123 @@ async def test_shell_commands_app_control_and_runtime_identity(
 
     prompt = runtime_system_prompt()
     assert f"PID {os.getpid()}" in prompt and "Main Window Title: DOT" in prompt
+
+
+@pytest.mark.asyncio
+async def test_failed_command_stops_plan_and_records_failure(
+    desktop: DesktopBridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desktop.setAccessMode("full")
+    desktop.approval.connect(lambda token, _: desktop.decide(token, True))
+    monkeypatch.setattr(
+        desktop_bridge,
+        "propose",
+        AsyncMock(
+            return_value=(
+                "",
+                [
+                    ("shell", {"command": "cmd: exit /b 7"}),
+                    ("note", {"text": "after success"}),
+                ],
+            )
+        ),
+    )
+    results = []
+    desktop.activity.connect(
+        lambda kind, msg: results.append(msg) if kind == "result" else None
+    )
+    await desktop.run_turn("/do run command then save note")
+    assert results == ["Command exited with code 7."]
+    assert [row[-1] for row in desktop.journal.recent()] == ["failed"]
+    assert desktop.journal.notes() == []
+
+
+@pytest.mark.asyncio
+async def test_note_contents_stay_out_of_followup(
+    desktop: DesktopBridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desktop.journal.add("personal-note")
+    desktop.approval.connect(lambda token, _: desktop.decide(token, True))
+    monkeypatch.setattr(
+        desktop_bridge, "propose", AsyncMock(return_value=("", [("notes", {})]))
+    )
+    prompts = []
+
+    async def respond(profiles, messages):
+        prompts.extend(messages)
+        yield profiles[0], Chunk("text", "Displayed notes.")
+
+    monkeypatch.setattr(desktop_bridge, "conversation", respond)
+    await desktop.run_turn("/do show notes")
+    assert prompts and "personal-note" not in str(prompts)
+
+
+@pytest.mark.asyncio
+async def test_desktop_turns_preserve_conversation_memory(
+    desktop: DesktopBridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_planner_messages: list[list[dict[str, str]]] = []
+    seen_final_messages: list[list[dict[str, str]]] = []
+
+    async def fake_conversation(profiles, messages, tools=()):
+        copied = [dict(m) for m in messages]
+        if tools:
+            seen_planner_messages.append(copied)
+            if len(seen_planner_messages) == 1:
+                yield profiles[0], Chunk(
+                    "text", "Which WhatsApp do you want: Desktop or Web?"
+                )
+            else:
+                yield profiles[0], Chunk("tool", '{"app": "notepad"}', 0, "c1", "open_app")
+            yield profiles[0], Chunk("done")
+            return
+        seen_final_messages.append(copied)
+        yield profiles[0], Chunk("text", "Opened Notepad.")
+        yield profiles[0], Chunk("done")
+
+    monkeypatch.setattr(agent, "conversation", fake_conversation)
+    monkeypatch.setattr(desktop_bridge, "conversation", fake_conversation)
+    desktop.approval.connect(lambda token, _: desktop.decide(token, True))
+
+    await desktop.run_turn("open whatsapp")
+    await desktop.run_turn("whatsapp desktop")
+
+    assert len(seen_planner_messages) == 2
+    # Second planner call must see turn 1 user + assistant before current prompt.
+    assert [m["role"] for m in seen_planner_messages[1]] == [
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert "open whatsapp" in seen_planner_messages[1][0]["content"]
+    assert "Desktop or Web" in seen_planner_messages[1][1]["content"]
+    assert "whatsapp desktop" in seen_planner_messages[1][2]["content"]
+
+    # Final tool-response call also sees prior history, and both turns enter shared history.
+    assert len(seen_final_messages) == 1
+    assert [m["role"] for m in seen_final_messages[0]] == [
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert [m["content"] for m in desktop.providers.history] == [
+        "open whatsapp",
+        "Which WhatsApp do you want: Desktop or Web?",
+        "whatsapp desktop",
+        "Opened Notepad.",
+    ]
+
+    # Leading assistant / consecutive same-role rows from journal normalize safely.
+    normalized = normalize_history(
+        [
+            {"role": "assistant", "content": "orphan"},
+            {"role": "user", "content": "first"},
+            {"role": "user", "content": "second"},
+            {"role": "desktop", "content": "untrusted raw output"},
+            {"role": "assistant", "content": "reply"},
+        ]
+    )
+    assert normalized == [
+        {"role": "user", "content": "first\n\nsecond"},
+        {"role": "assistant", "content": "reply"},
+    ]

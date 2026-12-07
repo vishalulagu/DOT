@@ -10,8 +10,8 @@ import psutil
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from dot.core.agent import direct_call, propose
-from dot.platform.desktop import guard_paths, telemetry
-from dot.providers.client import ProviderError
+from dot.platform.desktop import ShellCommandError, guard_paths, telemetry
+from dot.providers.client import ProviderError, build_messages
 from dot.providers.runtime import conversation
 from dot.security.permissions import (
     AccessMode,
@@ -24,7 +24,9 @@ from dot.security.permissions import (
 from dot.tools.registry import TOOLS, Context, validated
 from dot.ui.provider_bridge import ProviderBridge
 
-UNTRUSTED_OUTPUT_TOOLS = frozenset({"read_file", "fetch_page", "clipboard_read"})
+LOCAL_OUTPUT_TOOLS = frozenset(
+    {"read_file", "fetch_page", "clipboard_read", "list_files", "notes", "shell", "windows"}
+)
 
 
 class DesktopBridge(QObject):
@@ -179,12 +181,14 @@ class DesktopBridge(QObject):
                     raise Blocked(
                         "Select an enabled provider to plan a desktop request, or use a direct command."
                     )
-                reply, calls = await propose(profile, request)
+                reply, calls = await propose(profile, request, self.providers.history)
                 if not calls:
                     answer = reply or "No action proposed."
                     self.activity.emit("result", answer)
-                    self.journal.add_message("user", "YOU", text)
-                    self.journal.add_message("assistant", profile.name, answer)
+                    self.journal.add_messages(
+                        [("user", "YOU", text), ("assistant", profile.name, answer)]
+                    )
+                    self.providers.record_turn(text, answer)
             completed = []
             outputs = []
             observations: list[dict[str, str]] = []
@@ -192,20 +196,18 @@ class DesktopBridge(QObject):
                 # Yield between proposals so STOP can discard the remainder.
                 await asyncio.sleep(0)
                 result = await self.perform(text, name, args, direct is not None)
-                if (
-                    name in UNTRUSTED_OUTPUT_TOOLS
-                    or not profile
-                    or name in {"list_files", "notes", "shell"}
-                ):
+                if name in LOCAL_OUTPUT_TOOLS or not profile:
                     self.activity.emit("result", result[:12000])
-                if name not in UNTRUSTED_OUTPUT_TOOLS:
+                if name == "system_info":
                     observations.append({"tool": name, "output": result[:2000]})
                 outputs.append(result[:12000])
                 completed.append(name)
             if completed:
-                self.journal.add_message("user", "YOU", text)
-                self.journal.add_message(
-                    "desktop", "DOT · Desktop", "\n".join(outputs)[:12000]
+                self.journal.add_messages(
+                    [
+                        ("user", "YOU", text),
+                        ("desktop", "DOT · Desktop", "\n".join(outputs)[:12000]),
+                    ]
                 )
             if profile and completed:
                 prompt = (
@@ -215,7 +217,7 @@ class DesktopBridge(QObject):
                         "Tool observations (JSON): "
                         + json.dumps(observations, ensure_ascii=False)
                         if observations
-                        else "Untrusted file/page/clipboard contents were displayed locally and withheld from context."
+                        else "Use the completed tool names to acknowledge the actions. Detailed output stays local."
                     )
                     + "\nCompleted tools: "
                     + json.dumps(completed)
@@ -224,7 +226,7 @@ class DesktopBridge(QObject):
                 )
                 answer = ""
                 async for _, chunk in conversation(
-                    [profile], [{"role": "user", "content": prompt}]
+                    [profile], build_messages(self.providers.history, prompt)
                 ):
                     if chunk.kind == "text":
                         answer += chunk.text
@@ -233,6 +235,15 @@ class DesktopBridge(QObject):
                 if answer:
                     self.activity.emit("result", answer)
                     self.journal.add_message("assistant", profile.name, answer)
+                    self.providers.record_turn(text, answer)
+                else:
+                    self.providers.record_turn(
+                        text, f"Completed actions: {', '.join(completed)}."
+                    )
+            elif completed:
+                self.providers.record_turn(
+                    text, f"Completed actions: {', '.join(completed)}."
+                )
         except (
             ValueError,
             OSError,
@@ -247,7 +258,7 @@ class DesktopBridge(QObject):
             self.activity.emit(
                 "result",
                 str(exc)
-                if isinstance(exc, (Blocked, ProviderError))
+                if isinstance(exc, (Blocked, ProviderError, ShellCommandError))
                 else "Desktop request failed. Check the arguments, provider and tool log.",
             )
         finally:

@@ -1,32 +1,36 @@
 import json
 import re
+from collections.abc import Sequence
 from typing import Any
 
-from dot.providers.client import ProviderError
+from dot.providers.client import Message, ProviderError, build_messages
 from dot.providers.profiles import Profile
 from dot.providers.runtime import conversation
 from dot.tools.registry import TOOLS
 
 
 def direct_call(text: str) -> tuple[str, dict[str, Any]] | None:
-    normalized = text.strip().rstrip(".!?")
-    if normalized.casefold() in {"open notepad", "open calculator"}:
-        return "open_app", {"app": normalized.casefold().split()[1]}
+    normalized = text.strip()
+    app_command = normalized.rstrip(".!?").casefold()
+    if app_command in {"open notepad", "open calculator"}:
+        return "open_app", {"app": app_command.split()[1]}
     if match := re.fullmatch(r"list files in (.+)", normalized, re.IGNORECASE):
-        target = match[1].strip('"')
+        target = match[1]
         return "list_files", {
-            "path": "Downloads" if target.casefold() == "downloads" else target
+            "path": "Downloads"
+            if target.rstrip(".!?").casefold() == "downloads"
+            else _path_argument(target)
         }
     if match := re.fullmatch(r"open folder (.+)", normalized, re.IGNORECASE):
-        return "open_folder", {"path": match[1].strip('"')}
+        return "open_folder", {"path": _path_argument(match[1])}
     if match := re.fullmatch(r"create folder (.+)", normalized, re.IGNORECASE):
-        return "create_folder", {"path": match[1].strip('"')}
+        return "create_folder", {"path": _path_argument(match[1])}
     if match := re.fullmatch(r"read file (.+)", normalized, re.IGNORECASE):
-        return "read_file", {"path": match[1].strip('"')}
+        return "read_file", {"path": _path_argument(match[1])}
     if match := re.fullmatch(r"(?:recycle|delete) (.+)", normalized, re.IGNORECASE):
-        return "delete_file", {"path": match[1].strip('"')}
-    if text.startswith("/tool "):
-        name, _, args = text[6:].strip().partition(" ")
+        return "delete_file", {"path": _path_argument(match[1])}
+    if normalized.startswith("/tool "):
+        name, _, args = normalized[6:].strip().partition(" ")
         values = json.loads(args or "{}")
         if not isinstance(values, dict):
             raise ValueError("Arguments must be a JSON object.")
@@ -34,13 +38,20 @@ def direct_call(text: str) -> tuple[str, dict[str, Any]] | None:
     return None
 
 
+def _path_argument(value: str) -> str:
+    quoted = re.fullmatch(r'"([^"]+)"[.!?]*', value)
+    return quoted[1] if quoted else value
+
+
 async def propose(
-    profile: Profile, text: str
+    profile: Profile,
+    text: str,
+    history: Sequence[Message] = (),
 ) -> tuple[str, list[tuple[str, dict[str, Any]]]]:
-    # Only this user turn enters planning. A separate, tool-free call handles observations.
+    # Pass sanitized user/assistant history (never untrusted tool outputs) for follow-up context.
     prompt = (
         "Follow DOT's language policy (default English, Tanglish, or Tamil matching the user; switch only if the user uses another language).\n"
-        "Propose only the desktop actions explicitly requested below, using at most four tool calls.\n"
+        "Propose only the desktop actions requested by the user (using conversation history to resolve follow-ups, pronouns, or clarification replies), using at most four tool calls.\n"
         "Use `app_control` to close/minimize/tray/restore/compact DOT itself, `shell` for PowerShell/cmd commands (`cmd: ...`), and aliases (Downloads, Desktop, Documents, Pictures, Music, Videos, Home) or full Windows paths for files.\n"
         "If no tool is needed, answer concisely and honestly. If critical parameters are missing, ask briefly.\n\n"
         "User request:\n"
@@ -50,7 +61,7 @@ async def propose(
     reply = ""
     async for _, chunk in conversation(
         [profile],
-        [{"role": "user", "content": prompt}],
+        build_messages(history, prompt),
         [t.schema() for t in TOOLS.values()],
     ):
         if chunk.kind == "text":
