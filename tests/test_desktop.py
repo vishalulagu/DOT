@@ -610,3 +610,29 @@ async def test_full_access_skips_launch_confirm_and_web_search_reaches_llm(
     assert "Example summary with latest verified fact." in content
     assert "Headline Update - News" in content
     assert "CBMiHugeTrackingToken" not in content
+
+    # shell stdout goes to LLM observations (never printed raw to Conversation) and strips <tool call> XML.
+    results.clear()
+    seen_messages.clear()
+    monkeypatch.setattr(
+        desktop_bridge,
+        "propose",
+        AsyncMock(return_value=("", [("shell", {"command": "cmd: echo hidden_from_chat"})])),
+    )
+
+    async def fake_xml_reply(profiles, messages):
+        seen_messages.extend(messages)
+        yield (
+            profiles[0],
+            Chunk(
+                "text",
+                "Checked app.\n<tool call><name>shell</name><parameters>{}</parameters></tool call>",
+            ),
+        )
+        yield profiles[0], Chunk("done")
+
+    monkeypatch.setattr(desktop_bridge, "conversation", fake_xml_reply)
+    await desktop.run_turn("check shell")
+    assert results == ["Checked app."]
+    assert "hidden_from_chat" not in str(results)
+    assert "hidden_from_chat" in seen_messages[-1]["content"]

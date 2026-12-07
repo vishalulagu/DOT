@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -25,8 +26,16 @@ from dot.tools.registry import TOOLS, Context, validated
 from dot.ui.provider_bridge import ProviderBridge
 
 LOCAL_OUTPUT_TOOLS = frozenset(
-    {"read_file", "fetch_page", "clipboard_read", "list_files", "notes", "shell", "windows"}
+    {"read_file", "fetch_page", "clipboard_read", "list_files", "notes"}
 )
+_PSEUDO_TOOL_CALL = re.compile(
+    r"<\s*tool[ _]?call\b[^>]*>.*?</\s*tool[ _]?call\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _clean_reply(text: str) -> str:
+    return _PSEUDO_TOOL_CALL.sub("", text).strip()
 
 
 class DesktopBridge(QObject):
@@ -183,7 +192,7 @@ class DesktopBridge(QObject):
                     )
                 reply, calls = await propose(profile, request, self.providers.history)
                 if not calls:
-                    answer = reply or "No action proposed."
+                    answer = _clean_reply(reply) or "No action proposed."
                     self.activity.emit("result", answer)
                     self.journal.add_messages(
                         [("user", "YOU", text), ("assistant", profile.name, answer)]
@@ -202,13 +211,18 @@ class DesktopBridge(QObject):
                 if has_local_output or not profile:
                     self.activity.emit("result", result[:12000])
                     local_outputs.append(result[:12000])
-                if name in {"system_info", "web_search"}:
-                    snippet_text = result[:8000]
-                    try:
-                        parsed: Any = json.loads(snippet_text)
-                    except ValueError:
-                        parsed = snippet_text
-                    observations.append({"tool": name, "data": parsed})
+                if name in {"system_info", "web_search", "shell", "windows"}:
+                    if name == "shell" and result.strip() == "Completed.":
+                        observations.append(
+                            {"tool": name, "data": {"status": "succeeded (exit code 0)"}}
+                        )
+                    else:
+                        snippet_text = result[:8000]
+                        try:
+                            parsed: Any = json.loads(snippet_text)
+                        except ValueError:
+                            parsed = snippet_text
+                        observations.append({"tool": name, "data": parsed})
                 completed.append(name)
             if completed:
                 rows: list[tuple[str, str, str]] = [("user", "YOU", text)]
@@ -221,13 +235,14 @@ class DesktopBridge(QObject):
                 prompt = (
                     "Reply concisely and directly in the user's language (default English, Tanglish, or Tamil matching the user; another language only if the user used it). "
                     "Use clean Markdown where helpful. Every tool in `Completed tools` executed and succeeded without error (if `shell` ran, it exited with code 0). "
-                    "Confirm the completed action directly — never tell the user to check their screen or claim you cannot confirm whether a succeeded launch/action worked.\n"
+                    "Confirm the completed action directly — never tell the user to check their screen or claim you cannot confirm whether a succeeded launch/action worked. "
+                    "NEVER emit raw `<tool call>`, `<name>`, `<parameters>`, or pseudo-tool XML/JSON blocks in your text reply.\n"
                     + (
                         "Verified observations (JSON): "
                         + json.dumps(observations, ensure_ascii=False)
                         + "\nRely strictly on these verified values (prefer recent live search facts/dates over older training knowledge) and cite concise source titles where relevant."
                         if observations
-                        else "Detailed local data outputs (files, notes, webpage text, command stdout) remain displayed only in the local console; acknowledge the completed action clearly without inventing unseen text."
+                        else "Detailed local data outputs (files, notes, webpage text) remain displayed only in the local console; acknowledge the completed action clearly without inventing unseen text."
                     )
                     + "\nCompleted tools (succeeded): "
                     + json.dumps(completed)
@@ -242,6 +257,7 @@ class DesktopBridge(QObject):
                         answer += chunk.text
                     if len(answer) > 8192:
                         break
+                answer = _clean_reply(answer)
                 if answer:
                     self.activity.emit("result", answer)
                     self.journal.add_message("assistant", profile.name, answer)
