@@ -3,6 +3,7 @@ import itertools
 import json
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,13 @@ from PySide6.QtWidgets import QApplication
 
 from dot.platform import desktop
 from dot.security.audit import Journal
-from dot.security.permissions import Blocked, Permissions, Risk, scoped
+from dot.security.permissions import (
+    Blocked,
+    Permissions,
+    Risk,
+    scoped,
+    validate_shell_command,
+)
 from dot.tools.web import fetch, public_url
 
 
@@ -152,7 +159,14 @@ TOOLS = {
             path="path",
         ),
         tool(
-            "shell", "Run a fixed cmd or PowerShell diagnostic.", command="ver|Get-Date"
+            "shell",
+            "Run a Windows PowerShell command (or prefix with 'cmd:' for cmd.exe) in Ask/Full Access mode, or 'ver'/'Get-Date' in Scoped mode.",
+            command="text",
+        ),
+        tool(
+            "app_control",
+            "Control DOT itself: quit (close DOT cleanly), minimize, tray (hide to system tray), restore, or compact.",
+            action="quit|minimize|tray|restore|compact",
         ),
         tool(
             "system_info",
@@ -191,6 +205,7 @@ class Context:
     permissions: Permissions
     journal: Journal
     hwnd: int
+    app_control: Callable[[str], None] | None = None
 
 
 def validated(name: str, args: dict[str, Any], ctx: Context) -> dict[str, Any]:
@@ -222,6 +237,8 @@ def validated(name: str, args: dict[str, Any], ctx: Context) -> dict[str, Any]:
             resolved[field] = str(p)
     if "url" in args:
         public_url(args["url"])
+    if name == "shell":
+        validate_shell_command(args["command"], ctx.permissions.mode)
     if name == "remind" and not 1 <= args["seconds"] <= 31536000:
         raise Blocked("Use 1 second to 1 year.")
     return resolved
@@ -328,7 +345,12 @@ async def execute(name: str, a: dict[str, Any], ctx: Context) -> str:
     elif name == "delete_file":
         await recycle(path)
     elif name == "shell":
-        return await desktop.diagnostic(a["command"])
+        kind, script = validate_shell_command(a["command"], ctx.permissions.mode)
+        return await desktop.run_shell(kind, script)
+    elif name == "app_control":
+        if ctx.app_control:
+            ctx.app_control(a["action"])
+        return f"Executed app_control: {a['action']}."
     elif name == "system_info":
         return json.dumps(desktop.telemetry())
     elif name == "volume":

@@ -11,9 +11,15 @@ from PySide6.QtCore import QCoreApplication
 
 from dot.config.settings import Settings
 from dot.core.agent import direct_call
-from dot.providers.client import Chunk
+from dot.providers.client import Chunk, runtime_system_prompt
 from dot.providers.profiles import defaults
-from dot.security.permissions import AccessMode, Blocked, Permissions, Risk
+from dot.security.permissions import (
+    AccessMode,
+    Blocked,
+    Permissions,
+    Risk,
+    validate_shell_command,
+)
 from dot.tools import registry, web
 from dot.tools.registry import Tool
 from dot.ui import desktop_bridge
@@ -375,3 +381,38 @@ async def test_ask_and_full_access_modes_enforce_critical_path_rules(
             elif child.is_dir():
                 child.rmdir()
         outside_dir.rmdir()
+
+
+@pytest.mark.asyncio
+async def test_shell_commands_app_control_and_runtime_identity(
+    desktop: DesktopBridge,
+) -> None:
+    # Scoped mode blocks arbitrary shell commands.
+    with pytest.raises(Blocked):
+        validate_shell_command("echo hi", AccessMode.SCOPED)
+
+    # Destructive / credential / encoded shell commands remain blocked in Full Access.
+    for dangerous in [
+        "format C:",
+        "powershell -EncodedCommand ZQBjAGgAbwA=",
+        "cmdkey /list",
+        "Remove-Item C:\\Windows\\System32\\drivers",
+        "Get-Content $env:LOCALAPPDATA\\DOT\\settings.json",
+    ]:
+        with pytest.raises(Blocked):
+            validate_shell_command(dangerous, AccessMode.FULL)
+
+    assert "full" in desktop.setAccessMode("full").lower()
+    desktop.approval.connect(lambda tok, _det: desktop.decide(tok, True))
+    out = await desktop.perform(
+        "echo", "shell", {"command": "cmd: echo dot_cmd_ok"}, True
+    )
+    assert "dot_cmd_ok" in out
+
+    actions: list[str] = []
+    desktop.appControlRequested.connect(actions.append)
+    res = await desktop.perform("close self", "app_control", {"action": "quit"}, True)
+    assert "quit" in res and actions == ["quit"]
+
+    prompt = runtime_system_prompt()
+    assert f"PID {os.getpid()}" in prompt and "Main Window Title: DOT" in prompt

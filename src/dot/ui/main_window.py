@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any
 
 from platformdirs import user_log_path
-from PySide6.QtCore import Property, QEvent, QObject, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QEvent, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
@@ -278,6 +278,7 @@ class MainWindow(QMainWindow):
         self.desktop.activity.connect(
             lambda kind, _: self.voice.stopAll() if kind == "stop" else None
         )
+        self.desktop.appControlRequested.connect(self.handle_app_control)
         self.channel.registerObject("desktop", self.desktop)
         self.channel.registerObject("providers", self.providers)
         self.channel.registerObject("voice", self.voice)
@@ -324,6 +325,18 @@ class MainWindow(QMainWindow):
     def quit_app(self) -> None:
         self._quitting = True
         self.close()
+
+    def handle_app_control(self, action: str) -> None:
+        if action == "quit":
+            QTimer.singleShot(250, self.quit_app)
+        elif action == "minimize":
+            self.showMinimized()
+        elif action == "tray":
+            self.hide_to_tray()
+        elif action == "restore":
+            self.restore_from_tray()
+        elif action == "compact":
+            self.toggle_compact(not self.providers.settings.compact_mode)
 
     def toggle_maximize(self) -> None:
         if self.isFullScreen() or self.isMaximized():

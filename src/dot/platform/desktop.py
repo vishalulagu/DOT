@@ -13,7 +13,6 @@ import win32con
 import win32file
 import win32gui
 import win32process
-from PySide6.QtCore import QProcess
 
 from dot.security.permissions import Blocked
 
@@ -205,29 +204,43 @@ COMMANDS = {
 }
 
 
+async def run_shell(kind: str, script: str) -> str:
+    if kind == "cmd":
+        exe = SYSTEM / "cmd.exe"
+        args = ["/d", "/c", script]
+    else:
+        exe = SYSTEM / "WindowsPowerShell/v1.0/powershell.exe"
+        args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]
+    process = await asyncio.create_subprocess_exec(
+        str(exe),
+        *args,
+        cwd=str(Path.home()),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    try:
+        async with asyncio.timeout(15):
+            raw_out, raw_err = await process.communicate()
+        stdout = raw_out.decode(errors="replace").strip()
+        stderr = raw_err.decode(errors="replace").strip()
+        if process.returncode != 0:
+            detail = stderr or stdout or f"Command exited with code {process.returncode}."
+            return detail[:8000]
+        return (stdout or stderr or "Completed.")[:8000]
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
 async def diagnostic(command: str) -> str:
     exe, args = COMMANDS[command]
-    process = QProcess()
-    process.setWorkingDirectory(str(SYSTEM))
-    process.start(str(exe), args)
-    try:
-        async with asyncio.timeout(10):
-            while process.state() != QProcess.ProcessState.NotRunning:
-                await asyncio.sleep(0.025)
-        if (
-            process.error() == QProcess.ProcessError.FailedToStart
-            or process.exitCode() != 0
-        ):
-            raise OSError("Diagnostic failed.")
-        return (
-            bytes(process.readAllStandardOutput().data())
-            .decode(errors="replace")
-            .strip()
-        )
-    finally:
-        if process.state() != QProcess.ProcessState.NotRunning:
-            process.kill()
-            process.waitForFinished(500)
+    return await run_shell(
+        "cmd" if exe.name.lower() == "cmd.exe" else "powershell",
+        args[-1],
+    )
 
 
 def telemetry() -> dict[str, float]:

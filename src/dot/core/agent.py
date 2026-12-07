@@ -41,7 +41,7 @@ async def propose(
     prompt = (
         "Follow DOT's language policy (default English, Tanglish, or Tamil matching the user; switch only if the user uses another language).\n"
         "Propose only the desktop actions explicitly requested below, using at most four tool calls.\n"
-        "For files and folders, you may use aliases (Downloads, Desktop, Documents, Pictures, Music, Videos, Home) or full Windows paths.\n"
+        "Use `app_control` to close/minimize/tray/restore/compact DOT itself, `shell` for PowerShell/cmd commands (`cmd: ...`), and aliases (Downloads, Desktop, Documents, Pictures, Music, Videos, Home) or full Windows paths for files.\n"
         "If no tool is needed, answer concisely and honestly. If critical parameters are missing, ask briefly.\n\n"
         "User request:\n"
         + text

@@ -33,6 +33,7 @@ class DesktopBridge(QObject):
     activity = Signal(str, str)
     snapshot = Signal(str)
     policyChanged = Signal(str)
+    appControlRequested = Signal(str)
 
     def __init__(self, providers: ProviderBridge, hwnd: int) -> None:
         super().__init__(providers)
@@ -49,7 +50,12 @@ class DesktopBridge(QObject):
 
     @property
     def context(self) -> Context:
-        return Context(self.providers.settings.permissions, self.journal, self.hwnd)
+        return Context(
+            self.providers.settings.permissions,
+            self.journal,
+            self.hwnd,
+            self.appControlRequested.emit,
+        )
 
     @Slot(result=str)
     def configuration(self) -> str:

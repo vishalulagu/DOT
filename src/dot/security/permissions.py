@@ -1,5 +1,6 @@
 import ctypes
 import os
+import re
 import stat
 from enum import StrEnum
 from pathlib import Path, PureWindowsPath
@@ -49,6 +50,52 @@ _CRITICAL_PARTS = frozenset(
 _EXECUTABLE_SUFFIXES = frozenset(
     {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".msi", ".scr", ".com", ".cpl", ".msc", ".reg"}
 )
+_BLOCKED_SHELL_PATTERNS = [
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"\b(format|diskpart|bcdedit|bootrec|vssadmin|wbadmin|sfc|dism|chkdsk|shutdown|restart-computer|stop-computer)\b",
+        r"\bcipher\s+/w\b",
+        r"\breg\s+(delete|add)\s+hklm\b",
+        r"\bregedit\b",
+        r"\b(rm|del|erase|rmdir|rd|remove-item|ri)\b.*\b(windows|system32|syswow64|program files|programdata)\b",
+        r"-enc(odedcommand)?\b",
+        r"\bfrombase64string\b",
+        r"\b(cmdkey|vaultcmd|keyring)\b",
+        r"(\.ssh|\.aws|\.gnupg|\.kube|localappdata\\dot|appdata\\local\\dot|settings\.json|desktop\.sqlite3)",
+        r"\b(iwr|invoke-webrequest|irm|invoke-restmethod|curl|wget)\b.*(\||iex|invoke-expression|start-process|powershell|cmd)",
+        r"\bnet\s+(user|localgroup)\b",
+        r"\btakeown\b",
+        r"\bicacls\b.*\b(windows|system32|program files)\b",
+    )
+]
+
+
+def validate_shell_command(raw: str, mode: AccessMode) -> tuple[str, str]:
+    """Validate and parse a shell command according to active access mode and safety blocks."""
+    cmd = raw.strip()
+    if not cmd or len(cmd) > 2000 or "\0" in cmd:
+        raise Blocked("Invalid shell command.")
+    if mode == AccessMode.SCOPED:
+        if cmd == "ver":
+            return "cmd", "ver"
+        if cmd == "Get-Date":
+            return "powershell", "Get-Date -Format o"
+        raise Blocked(
+            "Only 'ver' and 'Get-Date' are allowed in Scoped mode. Switch permission mode to Ask or Full Access to run commands."
+        )
+    if any(pat.search(cmd) for pat in _BLOCKED_SHELL_PATTERNS):
+        raise Blocked("Blocked destructive, credential, or encoded shell command.")
+    if cmd.lower().startswith("cmd:"):
+        body = cmd[4:].strip()
+        if not body:
+            raise Blocked("Provide a cmd command after 'cmd:'.")
+        return "cmd", body
+    if cmd.lower().startswith("cmd /c "):
+        body = cmd[7:].strip()
+        if not body:
+            raise Blocked("Provide a cmd command after 'cmd /c'.")
+        return "cmd", body
+    return "powershell", cmd
 
 
 class Permissions(BaseModel):
