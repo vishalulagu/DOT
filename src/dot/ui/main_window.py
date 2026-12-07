@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -165,7 +166,7 @@ class Bridge(QObject):
 
 def _tray_icon() -> QIcon:
     pix = QPixmap(32, 32)
-    pix.fill(QColor("#101211"))
+    pix.fill(QColor("#000000"))
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(QPen(QColor("#ffae56"), 3))
@@ -213,14 +214,19 @@ class MainWindow(QMainWindow):
         root = QWidget()
         self.setCentralWidget(root)
         self.setStyleSheet(
-            "QWidget {background:#101211;color:#c4ccc6} QPushButton {border:0;padding:2px 10px} QPushButton:focus {border:1px solid #ffae56}"
+            "QWidget {background:#000000;color:#cbd2d3;font-family:'Segoe UI'}"
+            "QPushButton {border:1px solid transparent;border-radius:3px;padding:2px 7px}"
+            "QPushButton:hover,QPushButton:checked {background:#161a1c;color:#ffffff}"
+            "QPushButton:focus {border-color:#ffae56}"
         )
         layout = QVBoxLayout(root)
         layout.setContentsMargins(1, 1, 1, 1)
         layout.setSpacing(0)
         title = TitleBar(self.toggle_maximize)
         controls = QHBoxLayout(title)
-        controls.addWidget(QLabel("DOT   /   DESKTOP"))
+        controls.setContentsMargins(10, 3, 4, 3)
+        controls.setSpacing(2)
+        controls.addWidget(QLabel("DOT Desktop"))
         controls.addStretch()
         self.compact_btn = QPushButton("Compact")
         self.compact_btn.setCheckable(True)
@@ -230,21 +236,32 @@ class MainWindow(QMainWindow):
         self.pin_btn.setCheckable(True)
         self.pin_btn.setChecked(settings.always_on_top)
         self.pin_btn.clicked.connect(self.toggle_pin)
-        self.tray_btn = QPushButton("Tray")
-        self.tray_btn.clicked.connect(self.hide_to_tray)
-        self.max_btn = QPushButton("Max")
+        view_btn = QPushButton("View")
+        view_menu = QMenu(view_btn)
+        view_menu.addAction("Hide to tray", self.hide_to_tray)
+        self.full_btn = view_menu.addAction("Full screen (F11)", self.toggle_fullscreen)
+        view_btn.setMenu(view_menu)
+        self.max_btn = QPushButton("□")
+        self.max_btn.setFixedWidth(30)
+        self.max_btn.setToolTip("Maximize or restore")
+        self.max_btn.setAccessibleName("Maximize or restore")
         self.max_btn.clicked.connect(self.toggle_maximize)
-        self.full_btn = QPushButton("Fullscr")
-        self.full_btn.clicked.connect(self.toggle_fullscreen)
         controls.addWidget(self.compact_btn)
         controls.addWidget(self.pin_btn)
-        controls.addWidget(self.tray_btn)
-        for btn in (self.max_btn, self.full_btn):
-            controls.addWidget(btn)
-        for label, action in (("Minimize", self.showMinimized), ("Close", self.close)):
-            button = QPushButton(label)
-            button.clicked.connect(action)
-            controls.addWidget(button)
+        controls.addWidget(view_btn)
+        minimize = QPushButton("−")
+        minimize.setFixedWidth(30)
+        minimize.setAccessibleName("Minimize")
+        minimize.setToolTip("Minimize")
+        minimize.clicked.connect(self.showMinimized)
+        controls.addWidget(minimize)
+        controls.addWidget(self.max_btn)
+        close = QPushButton("×")
+        close.setFixedWidth(30)
+        close.setAccessibleName("Close")
+        close.setToolTip("Close")
+        close.clicked.connect(self.close)
+        controls.addWidget(close)
         layout.addWidget(title)
         self.view = QWebEngineView()
         layout.addWidget(self.view, 1)
@@ -253,6 +270,7 @@ class MainWindow(QMainWindow):
         self.interceptor = LocalRequests(self.profile)
         self.profile.setUrlRequestInterceptor(self.interceptor)
         self.page = QWebEnginePage(self.profile, self.view)
+        self.page.setBackgroundColor(QColor("#000000"))
         self.view.setPage(self.page)
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.view.setAcceptDrops(False)
@@ -275,9 +293,10 @@ class MainWindow(QMainWindow):
         self.voice = VoiceBridge(self.providers, self.channel)
         self.desktop.hotkey = register_stop(int(self.winId()), settings.stop_hotkey)
         self.voice.ptt_hotkey = register_ptt(int(self.winId()), settings.ptt_hotkey)
-        self.desktop.activity.connect(
-            lambda kind, _: self.voice.stopAll() if kind == "stop" else None
-        )
+        self.quit_timer = QTimer(self)
+        self.quit_timer.setSingleShot(True)
+        self.quit_timer.timeout.connect(self.quit_app)
+        self.desktop.activity.connect(self.handle_activity)
         self.desktop.appControlRequested.connect(self.handle_app_control)
         self.channel.registerObject("desktop", self.desktop)
         self.channel.registerObject("providers", self.providers)
@@ -326,9 +345,14 @@ class MainWindow(QMainWindow):
         self._quitting = True
         self.close()
 
+    def handle_activity(self, kind: str, message: str) -> None:
+        if kind == "stop":
+            self.quit_timer.stop()
+            self.voice.stopAll()
+
     def handle_app_control(self, action: str) -> None:
         if action == "quit":
-            QTimer.singleShot(5000, self.quit_app)
+            self.quit_timer.start(5000)
         elif action == "minimize":
             self.showMinimized()
         elif action == "tray":
@@ -341,18 +365,16 @@ class MainWindow(QMainWindow):
     def toggle_maximize(self) -> None:
         if self.isFullScreen() or self.isMaximized():
             self.showNormal()
-            self.max_btn.setText("Max")
         else:
             self.showMaximized()
-            self.max_btn.setText("Restore")
 
     def toggle_fullscreen(self) -> None:
         if self.isFullScreen():
             self.showNormal()
-            self.full_btn.setText("Fullscr")
+            self.full_btn.setText("Full screen (F11)")
         else:
             self.showFullScreen()
-            self.full_btn.setText("Exit Full")
+            self.full_btn.setText("Exit full screen (F11)")
 
     def toggle_compact(self, checked: bool) -> None:
         s = self.providers.settings
@@ -473,14 +495,15 @@ class MainWindow(QMainWindow):
         s = self.providers.settings
         self.bridge._settings = s
         self.pin_btn.setChecked(s.always_on_top)
+        if self.desktop.hotkey:
+            unregister_stop(self.desktop.hwnd)
+        if self.voice.ptt_hotkey:
+            unregister_ptt(self.desktop.hwnd)
         if bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) != s.always_on_top:
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, s.always_on_top)
             self.show()
         hwnd = int(self.winId())
-        if self.desktop.hotkey:
-            unregister_stop(hwnd)
-        if self.voice.ptt_hotkey:
-            unregister_ptt(hwnd)
+        self.desktop.hwnd = hwnd
         self.desktop.hotkey = register_stop(hwnd, s.stop_hotkey)
         self.voice.ptt_hotkey = register_ptt(hwnd, s.ptt_hotkey)
         self.voice.refresh()
@@ -488,14 +511,23 @@ class MainWindow(QMainWindow):
             json.dumps(
                 {
                     "status": "General settings saved.",
+                    "stopRegistered": self.desktop.hotkey,
                     "state": json.loads(self.bridge.generalState()),
                 }
             )
         )
 
     def clear_history(self) -> None:
+        try:
+            self.providers.journal.clear_messages()
+        except sqlite3.Error:
+            self.bridge.generalChanged.emit(
+                json.dumps({"status": "Could not clear conversation history."})
+            )
+            return
+        self.desktop.cancelTurn()
+        self.providers.stop()
         self.providers.history.clear()
-        self.providers.journal.clear_messages()
         self.bridge.historyCleared.emit()
 
     def changeEvent(self, event: QEvent) -> None:
