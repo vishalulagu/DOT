@@ -164,6 +164,9 @@ class Bridge(QObject):
 
 
 def _tray_icon() -> QIcon:
+    ico = Path(__file__).parent / "dot.ico"
+    if ico.is_file():
+        return QIcon(str(ico))
     pix = QPixmap(32, 32)
     pix.fill(QColor("#101211"))
     painter = QPainter(pix)
@@ -204,6 +207,7 @@ class MainWindow(QMainWindow):
         self.smoke_test = smoke_test
         self._quitting = False
         self.setWindowTitle("DOT")
+        self.setWindowIcon(_tray_icon())
         flags = Qt.WindowType.FramelessWindowHint
         if settings.always_on_top:
             flags |= Qt.WindowType.WindowStaysOnTopHint
