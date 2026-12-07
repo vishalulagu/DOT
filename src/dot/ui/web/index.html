@@ -4,7 +4,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self' qrc:; base-uri 'none'; form-action 'none'">
 <title>DOT · Operations console</title><link rel="stylesheet" href="shell.css">
 <script defer src="qrc:///qtwebchannel/qwebchannel.js"></script>
-<script defer src="vendor/three.min.js"></script><script defer src="land.js"></script>
+<script defer src="vendor/three.min.js"></script>
 <script defer src="globe-gpu.js"></script><script defer src="globe.js"></script><script defer src="desktop.js"></script><script defer src="providers.js"></script><script defer src="voice.js"></script><script defer src="shell.js"></script></head>
 <body>
 <header><div class="brand"><i></i><strong>DOT</strong></div><span class="product">Operations console</span>
@@ -18,8 +18,8 @@
 <canvas id="netChart" class="chart" aria-label="Network activity"></canvas></section>
 <section><h2><b>C</b>Active model</h2><p id="activeModel"></p><small id="modeHint">Local simulation</small></section>
 </aside>
-<article id="earth"><div class="stageTitle"><span>EARTH TELEMETRY</span><small>ORTHOGRAPHIC</small></div>
-<canvas id="globe" aria-label="Rotating dotted globe with simulated signal activity"></canvas>
+<article id="earth"><div class="stageTitle"><span>CORE TELEMETRY</span><small>VECTOR ARRAY</small></div>
+<canvas id="globe" aria-label="Counter-rotating concentric tech rings reacting to assistant state and audio"></canvas>
 <div class="stageFoot"><label for="state">Assistant state</label><select id="state"><option>Idle</option><option>Listening</option><option>Thinking</option><option>Speaking</option></select></div></article>
 <aside class="right"><section class="chat"><h2><b>D</b>Conversation</h2><div id="transcript" role="log" aria-live="off"><p><em>DOT</em>Console ready. Try “open notepad” or ask for a desktop action with /do.</p></div><span class="sr" role="status" id="notice"></span></section>
 <section><h2><b>E</b>Tool activity</h2><ul id="activity"><li>Desktop initialized</li></ul><canvas id="eventsChart" class="chart" aria-label="Preview activity count over the last minute"></canvas></section>
