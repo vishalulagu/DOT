@@ -71,7 +71,7 @@ function connectVoice(bridge) {
   });
   bridge.amplitudeChanged.connect(amp => {
     liveAmplitude = amp;
-    globe.update(states.value, reduced, gain, amp);
+    if (globe.setAmplitude) globe.setAmplitude(amp);
     if (!minimized && !document.hidden) drawVoiceWave();
   });
   bridge.transcriptReady.connect((text, lang) => {
