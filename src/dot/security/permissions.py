@@ -260,6 +260,12 @@ def evaluate_policy(
     if override == Risk.BLOCKED or minimum == Risk.BLOCKED:
         return Risk.BLOCKED, "This tool is blocked."
 
+    if name == "app_control":
+        levels = [Risk.SAFE, override]
+        if permissions.ask:
+            levels.append(Risk.CONFIRM)
+        return max(levels, key=list(Risk).index), ""
+
     if name not in FILE_TOOLS:
         return permissions.decision(name, minimum, direct), ""
 

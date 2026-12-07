@@ -411,8 +411,9 @@ async def test_shell_commands_app_control_and_runtime_identity(
 
     actions: list[str] = []
     desktop.appControlRequested.connect(actions.append)
-    res = await desktop.perform("close self", "app_control", {"action": "quit"}, True)
-    assert "quit" in res and actions == ["quit"]
+    # app_control must run without confirmation even when LLM-proposed (direct=False).
+    res = await desktop.perform("close self", "app_control", {"action": "quit"}, False)
+    assert "5 seconds" in res and actions == ["quit"]
 
     prompt = runtime_system_prompt()
     assert f"PID {os.getpid()}" in prompt and "Main Window Title: DOT" in prompt

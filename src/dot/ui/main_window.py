@@ -328,7 +328,7 @@ class MainWindow(QMainWindow):
 
     def handle_app_control(self, action: str) -> None:
         if action == "quit":
-            QTimer.singleShot(250, self.quit_app)
+            QTimer.singleShot(5000, self.quit_app)
         elif action == "minimize":
             self.showMinimized()
         elif action == "tray":

@@ -165,7 +165,8 @@ TOOLS = {
         ),
         tool(
             "app_control",
-            "Control DOT itself: quit (close DOT cleanly), minimize, tray (hide to system tray), restore, or compact.",
+            "Control DOT itself: quit (close DOT cleanly after 5 seconds), minimize, tray (hide to system tray), restore, or compact.",
+            Risk.SAFE,
             action="quit|minimize|tray|restore|compact",
         ),
         tool(
@@ -350,6 +351,8 @@ async def execute(name: str, a: dict[str, Any], ctx: Context) -> str:
     elif name == "app_control":
         if ctx.app_control:
             ctx.app_control(a["action"])
+        if a["action"] == "quit":
+            return "DOT will close in 5 seconds."
         return f"Executed app_control: {a['action']}."
     elif name == "system_info":
         return json.dumps(desktop.telemetry())
