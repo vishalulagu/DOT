@@ -58,13 +58,131 @@ function setState(value) {
   updateClock();
 }
 function cancelStream() { clearInterval(stream); stream = 0; }
+function appendInlineMarkdown(parent, text) {
+  const token = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
+  let last = 0, m;
+  while ((m = token.exec(text)) !== null) {
+    if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
+    const raw = m[0];
+    if (raw.startsWith("`")) {
+      const code = document.createElement("code");
+      code.textContent = raw.slice(1, -1);
+      parent.append(code);
+    } else if (raw.startsWith("**") || raw.startsWith("__")) {
+      const strong = document.createElement("strong");
+      appendInlineMarkdown(strong, raw.slice(2, -2));
+      parent.append(strong);
+    } else if (raw.startsWith("*")) {
+      const em = document.createElement("em");
+      appendInlineMarkdown(em, raw.slice(1, -1));
+      parent.append(em);
+    } else if (raw.startsWith("[")) {
+      const split = raw.indexOf("](");
+      const span = document.createElement("span");
+      span.className = "mdLink";
+      span.textContent = raw.slice(1, split);
+      span.title = raw.slice(split + 2, -1);
+      parent.append(span);
+    }
+    last = token.lastIndex;
+  }
+  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+}
+function renderMarkdown(container, source) {
+  container.replaceChildren();
+  const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim().startsWith("```")) {
+      const lang = line.trim().slice(3).trim();
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      if (lang) code.dataset.lang = lang;
+      code.textContent = codeLines.join("\n");
+      pre.append(code);
+      container.append(pre);
+      continue;
+    }
+    if (!line.trim()) { i++; continue; }
+    if (/^\s*[-*_]{3,}\s*$/.test(line)) {
+      container.append(document.createElement("hr"));
+      i++;
+      continue;
+    }
+    const heading = line.match(/^\s*(#{1,4})\s+(.+)$/);
+    if (heading) {
+      const h = document.createElement("h" + Math.min(4, Math.max(3, heading[1].length + 1)));
+      appendInlineMarkdown(h, heading[2]);
+      container.append(h);
+      i++;
+      continue;
+    }
+    if (/^\s*>\s?/.test(line)) {
+      const bq = document.createElement("blockquote");
+      const qLines = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        qLines.push(lines[i].replace(/^\s*>\s?/, ""));
+        i++;
+      }
+      appendInlineMarkdown(bq, qLines.join("\n"));
+      container.append(bq);
+      continue;
+    }
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const ul = document.createElement("ul");
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        const li = document.createElement("li");
+        appendInlineMarkdown(li, lines[i].replace(/^\s*[-*+]\s+/, ""));
+        ul.append(li);
+        i++;
+      }
+      container.append(ul);
+      continue;
+    }
+    if (/^\s*\d+[.)]\s+/.test(line)) {
+      const ol = document.createElement("ol");
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+        const li = document.createElement("li");
+        appendInlineMarkdown(li, lines[i].replace(/^\s*\d+[.)]\s+/, ""));
+        ol.append(li);
+        i++;
+      }
+      container.append(ol);
+      continue;
+    }
+    const pLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !lines[i].trim().startsWith("```") &&
+      !/^\s*(?:#{1,4}\s+|[-*+]\s+|\d+[.)]\s+|>\s?|[-*_]{3,}\s*$)/.test(lines[i])
+    ) {
+      pLines.push(lines[i]);
+      i++;
+    }
+    const p = document.createElement("p");
+    appendInlineMarkdown(p, pLines.join("\n"));
+    container.append(p);
+  }
+}
 function appendMessage(author,text) {
-  const row=document.createElement("p"), label=document.createElement("em");
-  label.textContent=author; const content=document.createTextNode(text);
-  row.append(label,content); transcript.append(row);
+  const row=document.createElement("div"); row.className="msg";
+  const label=document.createElement("em"); label.className="msgAuthor";
+  label.textContent=author;
+  const body=document.createElement("div"); body.className="msgBody";
+  renderMarkdown(body, text);
+  row.append(label,body); transcript.append(row);
   while (transcript.children.length>80) transcript.firstElementChild.remove();
   transcript.scrollTop=transcript.scrollHeight;
-  return content;
+  return body;
 }
 function setModel(name) {
   model.value=name; byId("activeModel").textContent=name;
@@ -81,7 +199,7 @@ function submitCommand(text) {
   let count=0, content;
   stream=setInterval(()=>{
     if (!content) { content=appendMessage("DOT", ""); setState("Speaking"); }
-    content.textContent=reply.slice(0,++count*3); transcript.scrollTop=transcript.scrollHeight;
+    renderMarkdown(content, reply.slice(0,++count*3)); transcript.scrollTop=transcript.scrollHeight;
     if (count*3>=reply.length) { cancelStream(); setState("Idle"); byId("notice").textContent=reply; }
   },100);
 }

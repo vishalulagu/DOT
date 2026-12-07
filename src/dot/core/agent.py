@@ -39,9 +39,11 @@ async def propose(
 ) -> tuple[str, list[tuple[str, dict[str, Any]]]]:
     # Only this user turn enters planning. A separate, tool-free call handles observations.
     prompt = (
-        "Reply concisely and honestly in the user's language. Propose only the desktop actions explicitly requested below. "
-        "Use at most four calls. For files and folders, you can use aliases like Downloads, Desktop, Documents, Pictures, Home, or full Windows paths. "
-        "Ask for missing details.\nUser request:\n"
+        "Follow DOT's language policy (default English, Tanglish, or Tamil matching the user; switch only if the user uses another language).\n"
+        "Propose only the desktop actions explicitly requested below, using at most four tool calls.\n"
+        "For files and folders, you may use aliases (Downloads, Desktop, Documents, Pictures, Music, Videos, Home) or full Windows paths.\n"
+        "If no tool is needed, answer concisely and honestly. If critical parameters are missing, ask briefly.\n\n"
+        "User request:\n"
         + text
     )
     calls: dict[int, dict[str, str]] = {}

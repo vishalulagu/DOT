@@ -203,17 +203,17 @@ class DesktopBridge(QObject):
                 )
             if profile and completed:
                 prompt = (
-                    "Reply concisely and directly in the user's language using the verified tool observations below. "
-                    "Do not claim you cannot see values that are present in the observations. "
+                    "Reply concisely and directly in the user's language (default English, Tanglish, or Tamil matching the user; another language only if the user used it). "
+                    "Use clean Markdown where helpful, rely strictly on the verified observations below, and never claim you cannot see values present in the observations.\n"
                     + (
                         "Tool observations (JSON): "
                         + json.dumps(observations, ensure_ascii=False)
                         if observations
-                        else "Untrusted file/page contents were displayed locally."
+                        else "Untrusted file/page/clipboard contents were displayed locally and withheld from context."
                     )
-                    + " Completed tools: "
+                    + "\nCompleted tools: "
                     + json.dumps(completed)
-                    + ". User request: "
+                    + "\nUser request: "
                     + request
                 )
                 answer = ""

@@ -86,7 +86,8 @@ function connectProviders(bridge) {
     if (kind==="source") { sourceLabel=value; record("Reply from "+value); }
     if (kind==="text") {
       if (!responseNode) responseNode=appendMessage(sourceLabel,"");
-      responseNode.appendData(value); replyBuffer += value;
+      replyBuffer += value;
+      renderMarkdown(responseNode, replyBuffer);
       if (speechStreaming) { speechBuf += value; flushSpeechBuffer(false); }
       transcript.scrollTop=transcript.scrollHeight;
     }
