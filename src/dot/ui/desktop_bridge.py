@@ -202,8 +202,8 @@ class DesktopBridge(QObject):
                 if has_local_output or not profile:
                     self.activity.emit("result", result[:12000])
                     local_outputs.append(result[:12000])
-                if name == "system_info":
-                    observations.append({"tool": name, "output": result[:2000]})
+                if name in {"system_info", "web_search"}:
+                    observations.append({"tool": name, "output": result[:4000]})
                 completed.append(name)
             if completed:
                 rows: list[tuple[str, str, str]] = [("user", "YOU", text)]

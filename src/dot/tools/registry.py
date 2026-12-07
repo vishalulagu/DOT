@@ -7,7 +7,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
 
 from PySide6.QtCore import QBuffer, QIODevice, QProcess, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -22,7 +21,7 @@ from dot.security.permissions import (
     scoped,
     validate_shell_command,
 )
-from dot.tools.web import fetch, public_url
+from dot.tools.web import fetch, public_url, search_web
 
 
 @dataclass(frozen=True)
@@ -187,7 +186,12 @@ TOOLS = {
         tool("clipboard_read", "Display clipboard text locally."),
         tool("clipboard_write", "Replace clipboard text.", text="text"),
         tool("open_url", "Open an HTTPS link in the default browser.", url="url"),
-        tool("web_search", "Search the web in the default browser.", query="text"),
+        tool(
+            "web_search",
+            "Search the live web and return top result titles, URLs, and snippets for answering real-time or factual questions.",
+            Risk.SAFE,
+            query="text",
+        ),
         tool("fetch_page", "Display text from a public HTTPS page locally.", url="url"),
         tool("note", "Save a local note.", text="text"),
         tool("notes", "Display local notes."),
@@ -369,14 +373,11 @@ async def execute(name: str, a: dict[str, Any], ctx: Context) -> str:
         return QApplication.clipboard().text()[:8000]
     elif name == "clipboard_write":
         QApplication.clipboard().setText(a["text"])
-    elif name in {"open_url", "web_search"}:
-        url = (
-            a["url"]
-            if name == "open_url"
-            else "https://www.google.com/search?" + urlencode({"q": a["query"]})
-        )
-        if not QDesktopServices.openUrl(QUrl(url)):
+    elif name == "open_url":
+        if not QDesktopServices.openUrl(QUrl(a["url"])):
             raise OSError("Browser unavailable.")
+    elif name == "web_search":
+        return await search_web(a["query"])
     elif name == "fetch_page":
         return await fetch(a["url"])
     elif name == "note":
