@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QEvent, QObject, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
@@ -12,7 +12,6 @@ from PySide6.QtWebEngineCore import (
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
-    QCheckBox,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -28,7 +27,17 @@ from dot.config.settings import Settings, save
 WEB = Path(__file__).parent / "web"
 ASSETS = frozenset(
     QUrl.fromLocalFile(str(WEB / name)).toString()
-    for name in ("index.html", "shell.css", "shell.js")
+    for name in (
+        "index.html",
+        "shell.css",
+        "shell.js",
+        "globe.js",
+        "globe-gpu.js",
+        "land.js",
+        "vendor/three.min.js",
+        "fonts/Rajdhani-SemiBold.ttf",
+        "fonts/ShareTechMono-Regular.ttf",
+    )
 )
 
 
@@ -40,6 +49,22 @@ class LocalRequests(QWebEngineUrlRequestInterceptor):
 
 class Bridge(QObject):
     connected = Signal()
+
+    reducedChanged = Signal(bool)
+    pausedChanged = Signal(bool)
+    preferenceRequested = Signal(bool)
+
+    def __init__(self, initial: bool, parent: QObject) -> None:
+        super().__init__(parent)
+        self.motion_reduced = initial
+
+    @Property(bool, notify=reducedChanged)
+    def reduced(self) -> bool:
+        return self.motion_reduced
+
+    @Slot(bool)
+    def setReduced(self, value: bool) -> None:
+        self.preferenceRequested.emit(value)
 
     @Slot()
     def ready(self) -> None:
@@ -61,19 +86,20 @@ class MainWindow(QMainWindow):
         self.path = path
         self.setWindowTitle("DOT")
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
-        self.resize(960, 600)
+        self.resize(1120, 700)
         self.setMinimumSize(450, 280)
         root = QWidget()
         self.setCentralWidget(root)
+        self.setStyleSheet(
+            "QWidget {background:#101211;color:#c4ccc6} QPushButton {border:0;padding:2px 10px} QPushButton:focus {border:1px solid #ffae56}"
+        )
         layout = QVBoxLayout(root)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(0)
         title = TitleBar()
         controls = QHBoxLayout(title)
         controls.addWidget(QLabel("DOT   /   DESKTOP"))
         controls.addStretch()
-        self.motion = QCheckBox("Reduce motion")
-        self.motion.setChecked(settings.reduce_motion)
-        self.motion.toggled.connect(self.save_motion)
-        controls.addWidget(self.motion)
         for label, action in (("Minimize", self.showMinimized), ("Close", self.close)):
             button = QPushButton(label)
             button.clicked.connect(action)
@@ -81,7 +107,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
         self.view = QWebEngineView()
         layout.addWidget(self.view, 1)
-        layout.addWidget(QSizeGrip(root), alignment=Qt.AlignmentFlag.AlignRight)
+        controls.addWidget(QSizeGrip(root))
         self.profile = QWebEngineProfile(self)
         self.interceptor = LocalRequests(self.profile)
         self.profile.setUrlRequestInterceptor(self.interceptor)
@@ -98,7 +124,8 @@ class MainWindow(QMainWindow):
         ):
             self.page.settings().setAttribute(attribute, False)
         self.channel = QWebChannel(self.page)
-        self.bridge = Bridge(self.channel)
+        self.bridge = Bridge(settings.reduce_motion, self.channel)
+        self.bridge.preferenceRequested.connect(self.save_motion)
         self.channel.registerObject("shell", self.bridge)
         self.page.setWebChannel(self.channel)
 
@@ -109,7 +136,13 @@ class MainWindow(QMainWindow):
         try:
             save(self.path, Settings(reduce_motion=checked))
         except OSError:
-            self.motion.blockSignals(True)
-            self.motion.setChecked(not checked)
-            self.motion.blockSignals(False)
+            self.bridge.reducedChanged.emit(self.bridge.motion_reduced)
             QMessageBox.warning(self, "DOT", "Could not save your preference.")
+            return
+        self.bridge.motion_reduced = checked
+        self.bridge.reducedChanged.emit(checked)
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "bridge"):
+            self.bridge.pausedChanged.emit(self.isMinimized())

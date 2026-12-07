@@ -5,7 +5,7 @@ Use this file alongside [plan.md](plan.md). Start with Phase 1. Mark a task `[x]
 ## Phase status
 
 - [x] Phase 1 · Scaffold
-- [ ] Phase 2 · HUD
+- [x] Phase 2 · HUD
 - [ ] Phase 3 · Providers
 - [ ] Phase 4 · Agent, tools and safety
 - [ ] Phase 5 · Voice
@@ -27,15 +27,15 @@ Use this file alongside [plan.md](plan.md). Start with Phase 1. Mark a task `[x]
 
 ## Phase 2 · HUD with mock events
 
-- [ ] Bundle licensed local three.js and display/mono fonts. Apply the specified near-black palette, fine lines, panel brackets, letter markers, edge rulers, subtle scanlines and restrained amber/red/teal accents. Use an original DOT wordmark.
-- [ ] Build the top clock/status strip, left resource charts and active model, right transcript/tool log/tasks/timers/charts, and bottom command input, mic waveform, STOP and model switcher.
-- [ ] Render a dotted Earth with latitude/longitude lines, spikes and arcs. Connect idle rotation, listening pulses, thinking rings and speaking spikes to mock state/amplitude events.
-- [ ] Create Providers, Voice, Permissions, Appearance, General and Logs overlay tabs. Support keyboard focus, Enter to send, readable contrast and reduced motion.
-- [ ] Compare a desktop HUD screenshot side by side with the supplied reference image. Check the globe's scale between the narrow panel columns, gray-white dotted land against dark oceans, localized amber spikes, fine chart dividers and perimeter ticks. Record the screenshot and review findings.
-- [ ] **Acceptance.** Exercise the four states, stream sample text, resize the window and navigate with keyboard only. Confirm the transcript stays readable and the command bar and STOP remain reachable. Measure frame rate at the recorded resolution, check the 60 fps target and verify minimized animations pause.
-- [ ] Complete phase closeout.
+- [x] Bundle licensed local three.js and display/mono fonts. Apply the specified near-black palette, fine lines, panel brackets, letter markers, edge rulers, subtle scanlines and restrained amber/red/teal accents. Use an original DOT wordmark.
+- [x] Build the top clock/status strip, left resource charts and active model, right transcript/tool log/tasks/timers/charts, and bottom command input, mic waveform, STOP and model switcher.
+- [x] Render a dotted Earth with latitude/longitude lines, spikes and arcs. Connect idle rotation, listening pulses, thinking rings and speaking spikes to mock state/amplitude events.
+- [x] Create Providers, Voice, Permissions, Appearance, General and Logs overlay tabs. Support keyboard focus, Enter to send, readable contrast and reduced motion.
+- [x] Compare a desktop HUD screenshot side by side with the supplied reference image. Check the globe's scale between the narrow panel columns, gray-white dotted land against dark oceans, localized amber spikes, fine chart dividers and perimeter ticks. Record the screenshot and review findings.
+- [x] **Acceptance.** Exercise the four states, stream sample text, resize the window and navigate with keyboard only. Confirm the transcript stays readable and the command bar and STOP remain reachable. Measure frame rate at the recorded resolution, check the 60 fps target and verify minimized animations pause.
+- [x] Complete phase closeout.
 
-**Record** — Pending. Results / evidence / issue or next action / commit: —
+**Record** — Reviewed the [1120 × 700 native capture](docs/phase-2-hud.png) against the supplied reference. Dotted land and localized amber spikes dominate the center, flanked by narrow telemetry and transcript columns. Measured 59.9 animation frames/s over six seconds on Windows (Intel UHD / RTX 4050 laptop). Verified idle, listening, thinking, speaking, interrupted streaming, timer, keyboard Enter/Escape, reduced motion and minimized pause/resume. Command and STOP remained reachable at 870 × 550 and 450 × 300. Both launch checks, three existing tests, Ruff and mypy passed. Git tag `phase-2-hud`. Awaiting review before Phase 3.
 
 ## Phase 3 · Providers and text chat
 
