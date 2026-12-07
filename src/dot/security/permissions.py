@@ -53,7 +53,8 @@ _EXECUTABLE_SUFFIXES = frozenset(
 _BLOCKED_SHELL_PATTERNS = [
     re.compile(p, re.IGNORECASE)
     for p in (
-        r"\b(format|diskpart|bcdedit|bootrec|vssadmin|wbadmin|sfc|dism|chkdsk|shutdown|restart-computer|stop-computer)\b",
+        r"(?:^|[;&|(\s])format(?:\.com|\.exe)?(?!-(?:table|list|wide|custom|hex)\b)\b",
+        r"\b(format-volume|diskpart|bcdedit|bootrec|vssadmin|wbadmin|sfc|dism|chkdsk|shutdown|restart-computer|stop-computer)\b",
         r"\bcipher\s+/w\b",
         r"\breg\s+(delete|add)\s+hklm\b",
         r"\bregedit\b",
