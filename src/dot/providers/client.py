@@ -66,6 +66,27 @@ class Chunk:
     name: str = ""
 
 
+def _gemini_declaration(fn: dict[str, Any]) -> dict[str, Any]:
+    decl: dict[str, Any] = {
+        "name": fn["name"],
+        "description": fn.get("description", ""),
+    }
+    params = fn.get("parameters") or {}
+    props = params.get("properties") or {}
+    if props:
+        clean_params: dict[str, Any] = {
+            "type": params.get("type", "object"),
+            "properties": {
+                k: {pk: pv for pk, pv in v.items() if pk != "additionalProperties"}
+                for k, v in props.items()
+            },
+        }
+        if params.get("required"):
+            clean_params["required"] = list(params["required"])
+        decl["parameters"] = clean_params
+    return decl
+
+
 def status_error(status: int) -> ProviderError:
     labels = {
         400: "Check the model and generation options.",
@@ -159,7 +180,11 @@ class HTTPProvider:
                 data["generationConfig"]["temperature"] = p.temperature
             if tools:
                 data["tools"] = [
-                    {"functionDeclarations": [t["function"] for t in tools]}
+                    {
+                        "functionDeclarations": [
+                            _gemini_declaration(t["function"]) for t in tools
+                        ]
+                    }
                 ]
             return (
                 f"models/{quote(p.model, safe='')}:streamGenerateContent?alt=sse",
@@ -254,7 +279,7 @@ class HTTPProvider:
             if response.status_code != 200:
                 raise status_error(response.status_code)
             lines = []
-            complete = False
+            gemini_call_index = 0
             async for line in response.aiter_lines():
                 if line.startswith("data:"):
                     lines.append(line[5:].lstrip())
@@ -262,14 +287,18 @@ class HTTPProvider:
                     raw = "\n".join(lines)
                     lines.clear()
                     if raw == "[DONE]":
-                        complete = True
-                        continue
-                    for chunk in self.decode(json.loads(raw)):
+                        yield Chunk("done")
+                        return
+                    try:
+                        chunks = self.decode(json.loads(raw))
+                    except (ValueError, LookupError, TypeError, AttributeError) as exc:
+                        raise ProviderError("Invalid provider stream event.") from exc
+                    for chunk in chunks:
+                        if self.profile.id == "gemini" and chunk.kind == "tool":
+                            # Gemini sends complete calls, and part indices restart each event.
+                            chunk.index = gemini_call_index
+                            gemini_call_index += 1
+                        yield chunk
                         if chunk.kind == "done":
-                            complete = True
-                        elif not complete:
-                            yield chunk
-            if complete:
-                yield Chunk("done")
-                return
+                            return
             raise ProviderError("Connection ended before the reply was complete.", True)

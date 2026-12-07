@@ -186,3 +186,50 @@ async def test_cancel_closes_active_stream(monkeypatch: pytest.MonkeyPatch) -> N
     with pytest.raises(asyncio.CancelledError):
         await task
     assert closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_gemini_calls_in_separate_events() -> None:
+    profile = next(p for p in defaults() if p.id == "gemini")
+    events = [
+        {
+            "candidates": [
+                {"content": {"parts": [{"functionCall": {"name": name, "args": {}}}]}}
+            ]
+        }
+        for name in ("system_info", "notes")
+    ]
+    events.append({"candidates": [{"finishReason": "STOP"}]})
+    body = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, text=body))
+    async with httpx.AsyncClient(base_url=profile.url, transport=transport) as client:
+        chunks = [c async for c in HTTPProvider(profile, client).chat_stream([], [])]
+    assert [(c.index, c.name) for c in chunks if c.kind == "tool"] == [
+        (0, "system_info"),
+        (1, "notes"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_gemini_tool_schema_sanitization() -> None:
+    from dot.tools.registry import TOOLS
+
+    profile = next(p for p in defaults() if p.id == "gemini")
+    async with httpx.AsyncClient(base_url=profile.url) as client:
+        _, body = HTTPProvider(profile, client).payload(
+            [{"role": "user", "content": "hey"}],
+            [t.schema() for t in TOOLS.values()],
+            limit=256,
+        )
+    decls = body["tools"][0]["functionDeclarations"]
+    by_name = {d["name"]: d for d in decls}
+    assert "system_info" in by_name
+    assert "parameters" not in by_name["system_info"]
+    assert "create_file" in by_name
+    assert "parameters" in by_name["create_file"]
+    for decl in decls:
+        params = decl.get("parameters")
+        if params is not None:
+            assert "additionalProperties" not in params
+            assert params.get("properties")
+
