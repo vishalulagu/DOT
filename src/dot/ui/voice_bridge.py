@@ -47,6 +47,7 @@ class VoiceBridge(QObject):
         self.capture: MicCapture | None = None
         self.ptt_active = False
         self.ptt_chunks: list[np.ndarray] = []
+        self.mic_stopping = False
         self.state = "Idle"
         self.echo_until = 0.0
 
@@ -147,12 +148,15 @@ class VoiceBridge(QObject):
     @Slot()
     def toggleMic(self) -> None:
         if self.mic_task and not self.mic_task.done():
-            self.stopListening()
+            self.mic_stopping = True
+            if self.capture:
+                self.capture.close()
             return
         if not self._ensure_stt_ready():
             return
         self.bargeIn()
         self.ptt_active = False
+        self.mic_stopping = False
         self.mic_task = self.providers.launch(self._listen_loop())
 
     @Slot()
@@ -269,9 +273,16 @@ class VoiceBridge(QObject):
         try:
             cap.start(asyncio.get_running_loop())
             self._emit_state("Listening")
+            if cfg.wake_word and wake_ok:
+                self.statusChanged.emit("Listening for 'Hey DOT'...")
+            else:
+                self.statusChanged.emit("Listening — speak and pause to auto-send.")
             self.refresh()
-            while True:
-                chunk = await cap.read()
+            while not self.mic_stopping:
+                try:
+                    chunk = await asyncio.wait_for(cap.read(), 0.1)
+                except TimeoutError:
+                    continue
                 if self.state == "Speaking" or time.monotonic() < self.echo_until:
                     tracker.reset()
                     self.amplitudeChanged.emit(0.0)
@@ -289,6 +300,10 @@ class VoiceBridge(QObject):
                     )
                     matched, cmd = extract_wake_command(result.text)
                     if not matched:
+                        if result.text:
+                            self.statusChanged.emit(
+                                f"Waiting for 'Hey DOT' (heard: {result.text[:40]})"
+                            )
                         continue
                     if not cmd:
                         awake = True
@@ -306,15 +321,21 @@ class VoiceBridge(QObject):
         except asyncio.CancelledError:
             return
         except (AudioUnavailable, ModelNotInstalled) as exc:
-            self.statusChanged.emit(str(exc))
+            if not self.mic_stopping:
+                self.statusChanged.emit(str(exc))
         finally:
+            flushed = tracker.flush() if self.mic_stopping and awake else None
+            self.mic_stopping = False
             cap.close()
             if self.capture is cap:
                 self.capture = None
             self.amplitudeChanged.emit(0.0)
+            if flushed is not None:
+                await self._process_utterance(flushed)
             if self.mic_task == asyncio.current_task():
                 self.mic_task = None
-                self._emit_state("Idle")
+                if self.state != "Thinking":
+                    self._emit_state("Idle")
                 self.refresh()
 
     async def _process_utterance(self, audio: np.ndarray) -> bool:

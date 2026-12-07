@@ -146,6 +146,16 @@ class UtteranceTracker:
             return audio
         return None
 
+    def flush(self) -> np.ndarray | None:
+        """Return any buffered speech if Mic is turned off before silence timeout."""
+        audio = (
+            np.concatenate(self.captured)
+            if self.speaking and self.speech_count >= self.min_speech_blocks
+            else None
+        )
+        self.reset()
+        return audio
+
 
 def chunk_amplitude(chunk: np.ndarray) -> float:
     """Return normalized RMS amplitude in [0.0, 1.0]."""

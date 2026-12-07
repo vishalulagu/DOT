@@ -72,6 +72,15 @@ def test_utterance_tracker_and_wake_phrase() -> None:
             finalized = out
             break
     assert finalized is not None and len(finalized) >= voice_audio.BLOCK_SAMPLES * 6
+
+    tracker2 = voice_audio.UtteranceTracker(
+        silence_blocks=24, min_speech_blocks=3, model=FakeVad()
+    )
+    for _ in range(6):
+        assert tracker2.feed(chunk) is None
+    flushed = tracker2.flush()
+    assert flushed is not None and len(flushed) >= voice_audio.BLOCK_SAMPLES * 3
+
     assert stt.extract_wake_command("Hey DOT, open notepad") == (True, "open notepad")
     assert stt.extract_wake_command("Hey DOT") == (True, "")
     assert stt.extract_wake_command("list files") == (False, "")
