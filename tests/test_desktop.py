@@ -539,3 +539,74 @@ async def test_desktop_turns_preserve_conversation_memory(
         {"role": "user", "content": "first\n\nsecond"},
         {"role": "assistant", "content": "reply"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_full_access_skips_launch_confirm_and_web_search_reaches_llm(
+    desktop: DesktopBridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desktop.setAccessMode("full")
+    prompts: list[str] = []
+    desktop.approval.connect(lambda tok, det: prompts.append(det) or desktop.decide(tok, False))
+
+    # Non-critical open_app and safe shell commands must NOT ask confirmation in FULL mode.
+    monkeypatch.setattr(registry.desktop, "open_app", lambda app: None)
+    await desktop.perform("open calc", "open_app", {"app": "calculator"}, False)
+    out = await desktop.perform("echo", "shell", {"command": "cmd: echo ok"}, False)
+    assert "ok" in out and prompts == []
+
+    # Live web_search combines Wikipedia + RSS without tracking URL bloat and feeds LLM observations.
+    async def fake_fetch_body(raw: str, allowed_types: set[str], **kwargs):
+        if "wikipedia.org" in raw:
+            return (
+                "application/json",
+                json.dumps(
+                    {
+                        "query": {
+                            "pages": {
+                                "1": {
+                                    "index": 1,
+                                    "title": "Example Topic",
+                                    "fullurl": "https://en.wikipedia.org/wiki/Example",
+                                    "extract": "Example summary with latest verified fact.",
+                                }
+                            }
+                        }
+                    }
+                ),
+            )
+        rss = (
+            "<rss><channel><item>"
+            "<title>Headline Update - News</title>"
+            "<link>https://news.google.com/rss/articles/CBMiHugeTrackingToken</link>"
+            "<pubDate>Mon, 07 Dec 2026 12:00:00 GMT</pubDate>"
+            "<description>Headline Update News</description>"
+            "</item></channel></rss>"
+        )
+        return ("application/xml", rss)
+
+    monkeypatch.setattr(web, "_fetch_body", fake_fetch_body)
+    monkeypatch.setattr(
+        desktop_bridge,
+        "propose",
+        AsyncMock(return_value=("", [("web_search", {"query": "Example Topic"})])),
+    )
+    seen_messages: list[dict[str, str]] = []
+
+    async def fake_respond(profiles, messages):
+        seen_messages.extend(messages)
+        yield profiles[0], Chunk("text", "Verified answer from search.")
+        yield profiles[0], Chunk("done")
+
+    monkeypatch.setattr(desktop_bridge, "conversation", fake_respond)
+    results: list[str] = []
+    desktop.activity.connect(
+        lambda kind, msg: results.append(msg) if kind == "result" else None
+    )
+
+    await desktop.run_turn("tell me about Example Topic")
+    assert results == ["Verified answer from search."]
+    content = seen_messages[-1]["content"]
+    assert "Example summary with latest verified fact." in content
+    assert "Headline Update - News" in content
+    assert "CBMiHugeTrackingToken" not in content

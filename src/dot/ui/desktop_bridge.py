@@ -191,7 +191,7 @@ class DesktopBridge(QObject):
                     self.providers.record_turn(text, answer)
             completed = []
             local_outputs = []
-            observations: list[dict[str, str]] = []
+            observations: list[dict[str, Any]] = []
             for name, args in calls:
                 # Yield between proposals so STOP can discard the remainder.
                 await asyncio.sleep(0)
@@ -203,7 +203,12 @@ class DesktopBridge(QObject):
                     self.activity.emit("result", result[:12000])
                     local_outputs.append(result[:12000])
                 if name in {"system_info", "web_search"}:
-                    observations.append({"tool": name, "output": result[:6000]})
+                    snippet_text = result[:8000]
+                    try:
+                        parsed: Any = json.loads(snippet_text)
+                    except ValueError:
+                        parsed = snippet_text
+                    observations.append({"tool": name, "data": parsed})
                 completed.append(name)
             if completed:
                 rows: list[tuple[str, str, str]] = [("user", "YOU", text)]

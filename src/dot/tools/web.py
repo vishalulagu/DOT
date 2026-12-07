@@ -128,12 +128,13 @@ def _parse_rss_results(xml_text: str, limit: int = 5) -> list[dict[str, str]]:
         entry: dict[str, str] = {
             "source": "news",
             "title": title[:200],
-            "url": link[:400],
         }
+        if link and len(link) <= 140 and not link.startswith("https://news.google.com/rss/articles/"):
+            entry["url"] = link
         if pub:
             entry["published"] = pub[:60]
-        if snippet and snippet != title:
-            entry["snippet"] = snippet[:260]
+        if snippet and not snippet.startswith(title.rsplit(" - ", 1)[0][:40]):
+            entry["snippet"] = snippet[:240]
         results.append(entry)
         if len(results) >= limit:
             break
@@ -146,12 +147,11 @@ async def _search_wikipedia(query: str) -> list[dict[str, str]]:
             "action": "query",
             "generator": "search",
             "gsrsearch": query,
-            "gsrlimit": 4,
+            "gsrlimit": 3,
             "prop": "extracts|info",
             "inprop": "url",
             "exintro": 1,
             "explaintext": 1,
-            "exchars": 400,
             "format": "json",
         }
     )
@@ -164,18 +164,23 @@ async def _search_wikipedia(query: str) -> list[dict[str, str]]:
         key=lambda p: p.get("index", 99),
     )
     results: list[dict[str, str]] = []
-    for page in pages[:3]:
+    for idx, page in enumerate(pages[:3]):
         extract = " ".join(str(page.get("extract", "")).split())
         title = str(page.get("title", "")).strip()
         page_url = str(page.get("fullurl", "")).strip()
         if not title or not extract:
             continue
+        max_len = 2400 if idx == 0 else 900
+        if len(extract) > max_len:
+            head = max_len // 2 - 20
+            tail = max_len - head - 5
+            extract = extract[:head].rstrip() + " ... " + extract[-tail:].lstrip()
         results.append(
             {
                 "source": "wikipedia",
                 "title": title[:180],
-                "url": page_url[:400],
-                "snippet": extract[:360],
+                "url": page_url[:300],
+                "snippet": extract,
             }
         )
     return results
@@ -189,7 +194,7 @@ async def _search_google_news(query: str) -> list[dict[str, str]]:
     _, body = await _fetch_body(
         url, xml_types, user_agent=_BROWSER_UA, max_bytes=1048576
     )
-    return _parse_rss_results(body, limit=5)
+    return _parse_rss_results(body, limit=6)
 
 
 async def search_web(query: str) -> str:
