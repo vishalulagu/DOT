@@ -199,7 +199,12 @@ async def stream_elevenlabs_pcm(
         raise TtsUnavailable("ElevenLabs streaming request failed.") from exc
 
 
-def resolve_elevenlabs_voice(requested: str, need_tamil: bool) -> str:
+def resolve_elevenlabs_voice(
+    requested: str, need_tamil: bool, explicit_id: str = ""
+) -> str:
+    custom = explicit_id.strip()
+    if custom:
+        return custom
     if (
         requested
         and not requested.endswith(".onnx")
@@ -453,7 +458,9 @@ async def synthesize(
     if want("elevenlabs"):
         key = await asyncio.to_thread(read_elevenlabs_key)
         if key and settings.network_tts:
-            vid = resolve_elevenlabs_voice(requested, need_tamil)
+            vid = resolve_elevenlabs_voice(
+                requested, need_tamil, settings.elevenlabs_voice_id
+            )
             model_id = (
                 "eleven_multilingual_v2"
                 if need_tamil and settings.elevenlabs_model == "eleven_flash_v2_5"

@@ -12,6 +12,7 @@ let voice, voiceState = {
     tts_speed: 1.0,
     network_tts: false,
     elevenlabs_model: "eleven_flash_v2_5",
+    elevenlabs_voice_id: "",
     realtime_voice: true
   },
   devices: {inputs: [], outputs: []},
@@ -172,6 +173,13 @@ function renderVoiceSettings(root) {
     elKeyInput
   );
 
+  const elVoiceIdInput = document.createElement("input");
+  elVoiceIdInput.type = "text";
+  elVoiceIdInput.autocomplete = "off";
+  elVoiceIdInput.placeholder = "Optional · e.g. JBFqnCBsd6RMkjVDRZzb";
+  elVoiceIdInput.value = cfg.elevenlabs_voice_id || "";
+  addField("ElevenLabs Voice ID", elVoiceIdInput);
+
   const speedInput = document.createElement("input");
   speedInput.type = "number";
   speedInput.min = "0.5";
@@ -266,6 +274,7 @@ function renderVoiceSettings(root) {
       tts_speed: Number(speedInput.value) || 1.0,
       network_tts: netTtsCheck.checked,
       elevenlabs_model: elModelSel.value,
+      elevenlabs_voice_id: elVoiceIdInput.value.trim(),
       realtime_voice: realtimeCheck.checked
     };
     voice.configureWithKey(JSON.stringify(updated), elKeyInput.value, msg => {

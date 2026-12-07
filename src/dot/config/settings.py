@@ -29,6 +29,7 @@ class VoiceSettings(BaseModel):
         default="eleven_flash_v2_5",
         pattern=r"^(eleven_flash_v2_5|eleven_turbo_v2_5|eleven_multilingual_v2)$",
     )
+    elevenlabs_voice_id: str = Field(default="", max_length=128)
     realtime_voice: bool = True
 
 

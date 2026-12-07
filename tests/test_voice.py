@@ -302,7 +302,8 @@ async def test_elevenlabs_streaming_voices_and_realtime_queue(
         json.dumps(
             {
                 "tts_engine": "elevenlabs",
-                "tts_voice": "v123",
+                "tts_voice": "",
+                "elevenlabs_voice_id": "v123",
                 "tts_speed": 1.5,
                 "network_tts": True,
                 "realtime_voice": True,

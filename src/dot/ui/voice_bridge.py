@@ -513,7 +513,9 @@ class VoiceBridge(QObject):
                     if not key:
                         raise TtsUnavailable("ElevenLabs API key missing.")
                     need_tamil = has_tamil(sentence) or cfg.language == "ta"
-                    vid = resolve_elevenlabs_voice(cfg.tts_voice, need_tamil)
+                    vid = resolve_elevenlabs_voice(
+                        cfg.tts_voice, need_tamil, cfg.elevenlabs_voice_id
+                    )
                     model_id = (
                         "eleven_multilingual_v2"
                         if need_tamil and cfg.elevenlabs_model == "eleven_flash_v2_5"
