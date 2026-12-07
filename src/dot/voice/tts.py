@@ -5,6 +5,7 @@ import io
 import json
 import re
 import tempfile
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -12,6 +13,7 @@ from typing import cast
 import aiohttp
 import av  # type: ignore[import-untyped]
 import edge_tts
+import httpx
 import numpy as np
 import pythoncom
 import pyttsx3  # type: ignore[import-untyped]
@@ -19,8 +21,14 @@ import pywintypes
 import win32com.client
 from piper_tts import PiperVoice, SynthesisConfig  # type: ignore[import-untyped]
 from platformdirs import user_config_path
+from pydantic import SecretStr
 
+from dot.config.secrets import CredentialUnavailable, Secrets
 from dot.config.settings import VoiceSettings
+
+ELEVENLABS_VAULT_SLOT = "tts-elevenlabs"
+ELEVENLABS_BASE = "https://api.elevenlabs.io/v1"
+ELEVENLABS_RATE = 24000
 
 
 class TtsUnavailable(RuntimeError):
@@ -48,9 +56,162 @@ EDGE_VOICES: list[VoiceOption] = [
     VoiceOption("en-GB-SoniaNeural", "Sonia · English (UK)", "edge", "en", False),
 ]
 
+ELEVENLABS_DEFAULT_VOICES: list[VoiceOption] = [
+    VoiceOption("JBFqnCBsd6RMkjVDRZzb", "George · ElevenLabs (Warm)", "elevenlabs", "en", False),
+    VoiceOption("21m00Tcm4TlvDq8ikWAM", "Rachel · ElevenLabs (Clear)", "elevenlabs", "en", False),
+    VoiceOption("EXAVITQu4vr4xnSDxMaL", "Sarah · ElevenLabs (Natural)", "elevenlabs", "en", False),
+    VoiceOption("pNInz6obpgDQGcFmaJgB", "Adam · ElevenLabs (Deep)", "elevenlabs", "en", False),
+    VoiceOption("XB0fDUnXU5powFXDhCwa", "Charlotte · ElevenLabs (Multilingual)", "elevenlabs", "ta", False),
+    VoiceOption("nPczCjzI2devNBz1zQrb", "Brian · ElevenLabs (Narration)", "elevenlabs", "en", False),
+]
+
+
+def save_elevenlabs_key(api_key: str) -> None:
+    """Save or clear the ElevenLabs API key in Windows Credential Manager."""
+    cleaned = api_key.strip()
+    vault = Secrets()
+    if not cleaned:
+        vault.remove(ELEVENLABS_VAULT_SLOT)
+        return
+    if not cleaned.isascii() or not cleaned.isprintable():
+        raise ValueError("Invalid ElevenLabs API key format.")
+    vault.write(ELEVENLABS_VAULT_SLOT, SecretStr(cleaned))
+
+
+def read_elevenlabs_key() -> str | None:
+    try:
+        secret = Secrets().read(ELEVENLABS_VAULT_SLOT)
+        return secret.get_secret_value() if secret else None
+    except CredentialUnavailable:
+        return None
+
+
+def has_elevenlabs_key() -> bool:
+    return bool(read_elevenlabs_key())
+
+
+async def fetch_elevenlabs_voices(api_key: str | None = None) -> list[VoiceOption]:
+    """Fetch user-accessible voices from ElevenLabs REST API v1."""
+    key = (api_key or "").strip() or read_elevenlabs_key()
+    if not key:
+        raise TtsUnavailable("Save your ElevenLabs API key in Voice settings first.")
+    try:
+        async with httpx.AsyncClient(
+            base_url=ELEVENLABS_BASE,
+            headers={"xi-api-key": key, "Accept": "application/json"},
+            timeout=httpx.Timeout(15, connect=8),
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            resp = await client.get("/voices")
+            if resp.status_code in {401, 403}:
+                raise TtsUnavailable("ElevenLabs API key rejected. Check your key.")
+            if resp.status_code != 200:
+                raise TtsUnavailable(f"ElevenLabs voice fetch failed (HTTP {resp.status_code}).")
+            data = resp.json()
+    except TtsUnavailable:
+        raise
+    except (httpx.HTTPError, ValueError, OSError) as exc:
+        raise TtsUnavailable("Could not reach ElevenLabs API.") from exc
+
+    found: list[VoiceOption] = []
+    for item in data.get("voices", []):
+        vid = str(item.get("voice_id", "")).strip()
+        name = str(item.get("name", "")).strip()
+        if not vid or not name:
+            continue
+        labels = item.get("labels") or {}
+        accent = str(labels.get("accent", "")).strip()
+        lang = str(labels.get("language", "en")).lower() or "en"
+        suffix = f" ({accent})" if accent else ""
+        found.append(
+            VoiceOption(
+                id=vid,
+                label=f"{name}{suffix} · ElevenLabs",
+                engine="elevenlabs",
+                language="ta" if "tamil" in lang else lang[:2],
+                local=False,
+            )
+        )
+    return found or list(ELEVENLABS_DEFAULT_VOICES)
+
+
+async def stream_elevenlabs_pcm(
+    text: str,
+    voice_id: str,
+    model_id: str,
+    speed: float,
+    api_key: str,
+    cancel: asyncio.Event,
+) -> AsyncIterator[np.ndarray]:
+    """Stream raw 24 kHz float32 PCM chunks directly from ElevenLabs."""
+    spoken = clean_speech_text(text)
+    if not spoken or cancel.is_set():
+        return
+    vid = voice_id or ELEVENLABS_DEFAULT_VOICES[0].id
+    clamped_speed = max(0.7, min(1.2, speed))
+    payload = {
+        "text": spoken,
+        "model_id": model_id,
+        "voice_settings": {
+            "stability": 0.5,
+            "similarity_boost": 0.75,
+            "speed": clamped_speed,
+        },
+    }
+    rem = b""
+    try:
+        async with (
+            httpx.AsyncClient(
+                base_url=ELEVENLABS_BASE,
+                headers={"xi-api-key": api_key, "Content-Type": "application/json"},
+                timeout=httpx.Timeout(30, connect=10),
+                follow_redirects=False,
+                trust_env=False,
+            ) as client,
+            client.stream(
+                "POST",
+                f"/text-to-speech/{vid}/stream",
+                params={"output_format": "pcm_24000"},
+                json=payload,
+            ) as resp,
+        ):
+            if resp.status_code in {401, 403}:
+                raise TtsUnavailable("ElevenLabs API key rejected. Check your key.")
+            if resp.status_code != 200:
+                raise TtsUnavailable(
+                    f"ElevenLabs stream failed (HTTP {resp.status_code})."
+                )
+            async for raw in resp.aiter_bytes(4096):
+                if cancel.is_set():
+                    return
+                buf = rem + raw
+                even = len(buf) - (len(buf) % 2)
+                rem = buf[even:]
+                if even >= 2:
+                    yield (
+                        np.frombuffer(buf[:even], dtype="<i2").astype(np.float32)
+                        / 32768.0
+                    )
+    except TtsUnavailable:
+        raise
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        raise TtsUnavailable("ElevenLabs streaming request failed.") from exc
+
+
+def resolve_elevenlabs_voice(requested: str, need_tamil: bool) -> str:
+    if (
+        requested
+        and not requested.endswith(".onnx")
+        and not requested.startswith("HKEY_")
+        and "\\" not in requested
+        and not any(v.id == requested for v in EDGE_VOICES)
+    ):
+        return requested
+    return "XB0fDUnXU5powFXDhCwa" if need_tamil else ELEVENLABS_DEFAULT_VOICES[0].id
+
 
 def has_tamil(text: str) -> bool:
-    """Return True if the text contains Tamil Unicode script."""
     return any("\u0b80" <= ch <= "\u0bff" for ch in text)
 
 
@@ -138,10 +299,14 @@ def list_sapi_voices() -> list[VoiceOption]:
     return found
 
 
-def available_voices(network_tts: bool) -> list[VoiceOption]:
-    """Return all surfaced TTS voices across Piper, optional Edge TTS, and SAPI/pyttsx3."""
+def available_voices(
+    network_tts: bool, elevenlabs_voices: list[VoiceOption] | None = None
+) -> list[VoiceOption]:
+    """Return all surfaced TTS voices across Piper, ElevenLabs, Edge TTS, and SAPI/pyttsx3."""
     voices = list_piper_voices()
     if network_tts:
+        if has_elevenlabs_key():
+            voices.extend(elevenlabs_voices or ELEVENLABS_DEFAULT_VOICES)
         voices.extend(EDGE_VOICES)
     voices.extend(list_sapi_voices())
     return voices
@@ -283,6 +448,41 @@ async def synthesize(
         if engine == "piper":
             raise TtsUnavailable(
                 f"No matching local Piper voice found in {piper_directory()}."
+            )
+
+    if want("elevenlabs"):
+        key = await asyncio.to_thread(read_elevenlabs_key)
+        if key and settings.network_tts:
+            vid = resolve_elevenlabs_voice(requested, need_tamil)
+            model_id = (
+                "eleven_multilingual_v2"
+                if need_tamil and settings.elevenlabs_model == "eleven_flash_v2_5"
+                else settings.elevenlabs_model
+            )
+            chunks: list[np.ndarray] = []
+            try:
+                async for pcm in stream_elevenlabs_pcm(
+                    spoken,
+                    vid,
+                    model_id,
+                    settings.tts_speed,
+                    key,
+                    asyncio.Event(),
+                ):
+                    chunks.append(pcm)
+                if chunks:
+                    return np.concatenate(chunks), ELEVENLABS_RATE, "elevenlabs", ""
+            except TtsUnavailable:
+                if engine == "elevenlabs":
+                    raise
+                notes.append("ElevenLabs failed; falling back.")
+        elif engine == "elevenlabs":
+            if not key:
+                raise TtsUnavailable(
+                    "Save your ElevenLabs API key in Settings -> Voice first."
+                )
+            raise TtsUnavailable(
+                "ElevenLabs requires network speech. Enable 'Allow network speech (ElevenLabs / Edge TTS)' in Voice settings."
             )
 
     if want("edge"):

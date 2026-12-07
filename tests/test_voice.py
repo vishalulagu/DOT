@@ -3,7 +3,9 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock
 
+import httpx
 import numpy as np
 import pytest
 from PySide6.QtCore import QCoreApplication
@@ -198,3 +200,120 @@ async def test_voice_bridge_permission_denial_wake_fallback_and_barge_in(
     await asyncio.sleep(0.05)
     assert voice_bridge.speak_cancel.is_set()
     assert voice_bridge.state == "Idle"
+
+
+@pytest.mark.asyncio
+async def test_elevenlabs_streaming_voices_and_realtime_queue(
+    voice_bridge: VoiceBridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store: dict[str, str] = {}
+
+    class FakeSecrets:
+        def write(self, name: str, secret) -> None:
+            store[name] = secret.get_secret_value()
+
+        def read(self, name: str):
+            from pydantic import SecretStr
+
+            val = store.get(name)
+            return SecretStr(val) if val else None
+
+        def remove(self, name: str) -> None:
+            store.pop(name, None)
+
+    monkeypatch.setattr(tts, "Secrets", FakeSecrets)
+    tts.save_elevenlabs_key("el-test-key")
+    assert tts.has_elevenlabs_key() and tts.read_elevenlabs_key() == "el-test-key"
+
+    captured_requests: list[httpx.Request] = []
+    # 6 samples (12 bytes) split across odd boundaries (5 bytes + 7 bytes) to test byte alignment.
+    pcm_bytes = np.array([0, 16384, -16384, 32767, -32768, 8192], dtype="<i2").tobytes()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_requests.append(request)
+        if request.url.path == "/v1/voices":
+            return httpx.Response(
+                200,
+                json={
+                    "voices": [
+                        {
+                            "voice_id": "v123",
+                            "name": "Aria",
+                            "labels": {"accent": "indian", "language": "en"},
+                        }
+                    ]
+                },
+            )
+        if request.url.path == "/v1/text-to-speech/v123/stream":
+            assert request.headers["xi-api-key"] == "el-test-key"
+            assert request.url.params["output_format"] == "pcm_24000"
+            body = json.loads(request.content.decode())
+            assert body["voice_settings"]["speed"] == 1.2
+            return httpx.Response(200, content=pcm_bytes)
+        return httpx.Response(401)
+
+    orig_client = httpx.AsyncClient
+
+    def make_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(tts.httpx, "AsyncClient", make_client)
+    voices = await tts.fetch_elevenlabs_voices()
+    assert len(voices) == 1 and voices[0].id == "v123"
+
+    out_chunks = [
+        c
+        async for c in tts.stream_elevenlabs_pcm(
+            "**Hello** there!", "v123", "eleven_flash_v2_5", 1.8, "el-test-key", asyncio.Event()
+        )
+    ]
+    joined = np.concatenate(out_chunks)
+    assert len(joined) == 6 and abs(float(joined[1]) - 0.5) < 0.001
+
+    # Verify VoiceBridge real-time sentence streaming queue
+    pushed: list[np.ndarray] = []
+
+    class FakePlayer:
+        def __init__(self, rate, dev, cancel, on_amp) -> None:
+            pass
+
+        def start(self, loop) -> None:
+            pass
+
+        def push(self, arr: np.ndarray) -> None:
+            pushed.append(arr)
+
+        def finish(self) -> None:
+            pass
+
+        async def wait_finished(self) -> bool:
+            return True
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("dot.ui.voice_bridge.StreamingAudioPlayer", FakePlayer)
+    monkeypatch.setattr("dot.ui.voice_bridge.has_elevenlabs_key", lambda: True)
+    monkeypatch.setattr("dot.ui.voice_bridge.read_elevenlabs_key", lambda: "el-test-key")
+    monkeypatch.setattr("dot.ui.voice_bridge.list_piper_voices", list)
+    voice_bridge.configure(
+        json.dumps(
+            {
+                "tts_engine": "elevenlabs",
+                "tts_voice": "v123",
+                "tts_speed": 1.5,
+                "network_tts": True,
+                "realtime_voice": True,
+            }
+        )
+    )
+    voice_bridge.startSpeechStream()
+    voice_bridge.pushSpeechChunk("First sentence.")
+    voice_bridge.pushSpeechChunk("Second sentence.")
+    voice_bridge.endSpeechStream()
+    if voice_bridge.speak_task:
+        await voice_bridge.speak_task
+    assert len(pushed) == 2 and voice_bridge.state == "Idle"
+    tts.save_elevenlabs_key("")
+    assert Mock is not None

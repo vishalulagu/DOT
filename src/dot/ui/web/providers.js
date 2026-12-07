@@ -1,13 +1,46 @@
 "use strict";
 let providers, providerState = {providers:[], active:"", fallback:false};
-let editing = "openai", turn = "", responseNode = null, sourceLabel = "", replyBuffer = "";
+let editing = "openai", turn = "", responseNode = null, sourceLabel = "", replyBuffer = "", speechBuf = "", speechStreaming = false;
 const discovered = new Map();
 function cancelLive() {
   if (turn) providers.stop();
-  turn = ""; responseNode = null; replyBuffer = "";
+  if (speechStreaming && typeof voice !== "undefined" && voice) voice.bargeIn();
+  turn = ""; responseNode = null; replyBuffer = ""; speechBuf = ""; speechStreaming = false;
+}
+function flushSpeechBuffer(force) {
+  if (!speechStreaming || typeof voice === "undefined" || !voice) return;
+  while (true) {
+    const match = speechBuf.match(/^([\s\S]*?(?:[.!?](?=\s|$)|\n+))\s*/);
+    if (match && match[1].trim().length >= 8) {
+      voice.pushSpeechChunk(match[1].trim());
+      speechBuf = speechBuf.slice(match[0].length);
+      continue;
+    }
+    if (!force && speechBuf.length >= 120) {
+      const cut = speechBuf.lastIndexOf(" ", 120);
+      if (cut > 30) {
+        voice.pushSpeechChunk(speechBuf.slice(0, cut).trim());
+        speechBuf = speechBuf.slice(cut + 1);
+        continue;
+      }
+    }
+    break;
+  }
+  if (force && speechBuf.trim()) {
+    voice.pushSpeechChunk(speechBuf.trim());
+    speechBuf = "";
+  }
 }
 function startLive(text) {
-  turn = crypto.randomUUID(); responseNode = null; sourceLabel = ""; replyBuffer = "";
+  turn = crypto.randomUUID(); responseNode = null; sourceLabel = ""; replyBuffer = ""; speechBuf = "";
+  speechStreaming = Boolean(
+    typeof voice !== "undefined" &&
+    voice &&
+    typeof voiceState !== "undefined" &&
+    voiceState.settings.tts_enabled &&
+    voiceState.settings.realtime_voice
+  );
+  if (speechStreaming) voice.startSpeechStream();
   setState("Thinking"); providers.submit(turn,text);
 }
 function syncQuickSwitch() {
@@ -53,14 +86,26 @@ function connectProviders(bridge) {
     if (kind==="source") { sourceLabel=value; record("Reply from "+value); }
     if (kind==="text") {
       if (!responseNode) responseNode=appendMessage(sourceLabel,"");
-      responseNode.appendData(value); replyBuffer += value; transcript.scrollTop=transcript.scrollHeight;
+      responseNode.appendData(value); replyBuffer += value;
+      if (speechStreaming) { speechBuf += value; flushSpeechBuffer(false); }
+      transcript.scrollTop=transcript.scrollHeight;
     }
     if (kind==="done" || kind==="error") {
-      if (kind==="error") appendMessage("DOT",value);
+      if (kind==="error") {
+        appendMessage("DOT",value);
+        if (speechStreaming && typeof voice !== "undefined" && voice) voice.bargeIn();
+      }
       byId("notice").textContent=kind==="error"?value:"Reply complete.";
       const spoken = kind === "done" ? replyBuffer : "";
-      turn=""; replyBuffer=""; setState("Idle");
-      if (spoken && typeof voice !== "undefined" && voice) voice.speak(spoken);
+      const wasStreaming = speechStreaming;
+      turn=""; replyBuffer=""; speechStreaming=false;
+      if (kind === "done" && wasStreaming && typeof voice !== "undefined" && voice) {
+        flushSpeechBuffer(true);
+        voice.endSpeechStream();
+      } else {
+        setState("Idle");
+        if (spoken && typeof voice !== "undefined" && voice) voice.speak(spoken);
+      }
     }
   });
   bridge.refresh();

@@ -10,11 +10,14 @@ let voice, voiceState = {
     tts_engine: "auto",
     tts_voice: "",
     tts_speed: 1.0,
-    network_tts: false
+    network_tts: false,
+    elevenlabs_model: "eleven_flash_v2_5",
+    realtime_voice: true
   },
   devices: {inputs: [], outputs: []},
   models: {},
   voices: [],
+  elevenlabsConfigured: false,
   pttHotkey: false,
   wakeAvailable: false,
   wakeNote: "",
@@ -128,7 +131,8 @@ function renderVoiceSettings(root) {
 
   const ttsEngineSel = document.createElement("select");
   for (const [val, txt] of [
-    ["auto", "Auto (Piper → Edge → SAPI)"],
+    ["auto", "Auto (Piper → ElevenLabs → Edge → SAPI)"],
+    ["elevenlabs", "ElevenLabs (real-time streaming)"],
     ["piper", "Piper (local offline)"],
     ["edge", "Edge TTS (network)"],
     ["pyttsx3", "Windows SAPI / pyttsx3 (offline)"]
@@ -145,6 +149,28 @@ function renderVoiceSettings(root) {
   }
   ttsVoiceSel.value = cfg.tts_voice;
   addField("TTS voice", ttsVoiceSel);
+
+  const elModelSel = document.createElement("select");
+  for (const [val, txt] of [
+    ["eleven_flash_v2_5", "Flash v2.5 (~75 ms · real-time)"],
+    ["eleven_turbo_v2_5", "Turbo v2.5 (balanced)"],
+    ["eleven_multilingual_v2", "Multilingual v2 (rich Tamil/global)"]
+  ]) {
+    elModelSel.add(new Option(txt, val));
+  }
+  elModelSel.value = cfg.elevenlabs_model || "eleven_flash_v2_5";
+  addField("ElevenLabs model", elModelSel);
+
+  const elKeyInput = document.createElement("input");
+  elKeyInput.type = "password";
+  elKeyInput.autocomplete = "off";
+  elKeyInput.placeholder = voiceState.elevenlabsConfigured
+    ? "Saved in Windows Vault · blank keeps key"
+    : "Enter ElevenLabs API key (xi-api-key)";
+  addField(
+    voiceState.elevenlabsConfigured ? "ElevenLabs API key (saved)" : "ElevenLabs API key",
+    elKeyInput
+  );
 
   const speedInput = document.createElement("input");
   speedInput.type = "number";
@@ -167,7 +193,19 @@ function renderVoiceSettings(root) {
   const netTtsCheck = document.createElement("input");
   netTtsCheck.type = "checkbox";
   netTtsCheck.checked = cfg.network_tts;
-  addField("Allow network Edge TTS (Tamil & neural voices)", netTtsCheck);
+  addField("Allow network speech (ElevenLabs / Edge TTS)", netTtsCheck);
+
+  const realtimeCheck = document.createElement("input");
+  realtimeCheck.type = "checkbox";
+  realtimeCheck.checked = cfg.realtime_voice !== false;
+  addField("Real-time streaming voice chat (speak as AI replies)", realtimeCheck);
+
+  ttsEngineSel.onchange = () => {
+    if (ttsEngineSel.value === "elevenlabs" || ttsEngineSel.value === "edge") netTtsCheck.checked = true;
+  };
+  elKeyInput.oninput = () => {
+    if (elKeyInput.value.trim()) netTtsCheck.checked = true;
+  };
 
   const actions = document.createElement("div");
   actions.className = "providerActions";
@@ -176,6 +214,17 @@ function renderVoiceSettings(root) {
   const saveBtn = document.createElement("button");
   saveBtn.type = "submit";
   saveBtn.textContent = "Save voice settings";
+
+  const fetchElBtn = document.createElement("button");
+  fetchElBtn.type = "button";
+  fetchElBtn.textContent = "Fetch ElevenLabs voices";
+  fetchElBtn.onclick = () => voice.fetchElevenLabsVoices();
+
+  const clearElBtn = document.createElement("button");
+  clearElBtn.type = "button";
+  clearElBtn.textContent = "Clear ElevenLabs key";
+  clearElBtn.disabled = !voiceState.elevenlabsConfigured;
+  clearElBtn.onclick = () => voice.clearElevenLabsKey(msg => { status.textContent = msg; });
 
   const dlBtn = document.createElement("button");
   dlBtn.type = "button";
@@ -190,14 +239,14 @@ function renderVoiceSettings(root) {
   const testBtn = document.createElement("button");
   testBtn.type = "button";
   testBtn.textContent = "Test voice";
-  testBtn.onclick = () => voice.speak(langSel.value === "ta" ? "வணக்கம், நான் டாட்." : "DOT voice output is ready.");
+  testBtn.onclick = () => voice.speak(langSel.value === "ta" ? "வணக்கம், நான் டாட்." : "DOT real-time voice output is ready.");
 
-  actions.append(saveBtn, dlBtn, refreshBtn, testBtn);
+  actions.append(saveBtn, fetchElBtn, clearElBtn, dlBtn, refreshBtn, testBtn);
 
   const note = document.createElement("p");
   note.textContent =
     (voiceState.wakeNote || "") +
-    " Initial Whisper setup downloads the selected model once to your local cache for offline STT. Piper voices live in %LOCALAPPDATA%\\DOT\\voices\\piper.";
+    " Save your ElevenLabs key first, then click Fetch ElevenLabs voices. Keep Tools OFF (or ON for desktop actions) and turn Mic ON for continuous real-time voice chat.";
   const status = document.createElement("p");
   status.id = "voiceStatus";
   status.setAttribute("role", "status");
@@ -215,8 +264,13 @@ function renderVoiceSettings(root) {
       tts_engine: ttsEngineSel.value,
       tts_voice: ttsVoiceSel.value,
       tts_speed: Number(speedInput.value) || 1.0,
-      network_tts: netTtsCheck.checked
+      network_tts: netTtsCheck.checked,
+      elevenlabs_model: elModelSel.value,
+      realtime_voice: realtimeCheck.checked
     };
-    voice.configure(JSON.stringify(updated), msg => { status.textContent = msg; });
+    voice.configureWithKey(JSON.stringify(updated), elKeyInput.value, msg => {
+      status.textContent = msg;
+      elKeyInput.value = "";
+    });
   };
 }

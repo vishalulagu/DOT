@@ -312,3 +312,130 @@ async def play_pcm(
             loop.call_soon_threadsafe(on_amplitude, 0.0)
 
     return await asyncio.to_thread(_worker)
+
+
+def resample_pcm(samples: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
+    """Resample mono float32 PCM samples cleanly when sample rates differ."""
+    mono = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if src_rate == dst_rate or len(mono) == 0:
+        return mono
+    dst_len = max(1, round(len(mono) * dst_rate / src_rate))
+    return np.interp(
+        np.linspace(0, len(mono) - 1, dst_len, dtype=np.float32),
+        np.arange(len(mono), dtype=np.float32),
+        mono,
+    ).astype(np.float32)
+
+
+class StreamingAudioPlayer:
+    """Gapless callback-driven audio player for real-time streaming PCM chunks."""
+
+    def __init__(
+        self,
+        sample_rate: int,
+        device_name: str,
+        cancel: asyncio.Event,
+        on_amplitude: Callable[[float], None],
+    ) -> None:
+        self.sample_rate = sample_rate
+        self.device_name = device_name
+        self.cancel = cancel
+        self.on_amplitude = on_amplitude
+        self._chunks: deque[np.ndarray] = deque()
+        self._offset = 0
+        self._ended = False
+        self._lock = threading.Lock()
+        self._done = threading.Event()
+        self._stream: Any | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._latest_amp = 0.0
+
+    def start(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+        dev_idx = resolve_device(self.device_name, "output")
+
+        def callback(
+            outdata: np.ndarray, frames: int, time_info: Any, status: Any
+        ) -> None:
+            if self.cancel.is_set():
+                outdata.fill(0)
+                raise sd.CallbackStop()
+            written = 0
+            amp_acc: list[np.ndarray] = []
+            with self._lock:
+                while written < frames and self._chunks:
+                    head = self._chunks[0]
+                    avail = len(head) - self._offset
+                    take = min(avail, frames - written)
+                    part = head[self._offset : self._offset + take]
+                    outdata[written : written + take, 0] = part
+                    amp_acc.append(part)
+                    written += take
+                    self._offset += take
+                    if self._offset >= len(head):
+                        self._chunks.popleft()
+                        self._offset = 0
+                ended = self._ended and not self._chunks
+            if written < frames:
+                outdata[written:, 0] = 0
+            self._latest_amp = (
+                chunk_amplitude(np.concatenate(amp_acc)) if amp_acc else 0.0
+            )
+            if self._loop and not self._loop.is_closed():
+                self._loop.call_soon_threadsafe(self.on_amplitude, self._latest_amp)
+            if ended:
+                raise sd.CallbackStop()
+
+        try:
+            self._stream = sd.OutputStream(
+                samplerate=self.sample_rate,
+                channels=1,
+                dtype="float32",
+                device=dev_idx,
+                latency="high",
+                callback=callback,
+                finished_callback=self._done.set,
+            )
+            self._stream.start()
+        except (sd.PortAudioError, OSError, ValueError) as exc:
+            self.close()
+            raise DeviceLost(
+                "Audio output device unavailable or disconnected."
+            ) from exc
+
+    def push(self, samples: np.ndarray) -> None:
+        mono = np.asarray(samples, dtype=np.float32).reshape(-1)
+        if len(mono) == 0 or self.cancel.is_set():
+            return
+        with self._lock:
+            self._chunks.append(mono)
+
+    def finish(self) -> None:
+        with self._lock:
+            self._chunks.append(np.zeros(int(self.sample_rate * 0.08), dtype=np.float32))
+            self._ended = True
+
+    async def wait_finished(self) -> bool:
+        try:
+            while not self._done.is_set():
+                if self.cancel.is_set():
+                    return False
+                await asyncio.sleep(0.03)
+            return not self.cancel.is_set()
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        with self._lock:
+            self._chunks.clear()
+            self._ended = True
+        self._done.set()
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except (sd.PortAudioError, OSError):
+                pass
+            self._stream = None
+        if self._loop and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self.on_amplitude, 0.0)

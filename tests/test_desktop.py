@@ -236,7 +236,7 @@ async def test_notes_reminders_and_web_ssrf(
     assert (
         await desktop.perform("notes", "notes", {}, True) == "remember milk"
     )
-    await desktop.perform("remind", "remind", {"seconds": 1, "text": "stretch"}, True)
+    await desktop.perform("remind", "remind", {"seconds": 60, "text": "stretch"}, True)
     assert len(desktop.journal.timers()) == 1
     desktop.journal.add("past due", -1)
     assert desktop.journal.due() == ["past due"]

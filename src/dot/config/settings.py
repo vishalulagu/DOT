@@ -19,10 +19,17 @@ class VoiceSettings(BaseModel):
     language: str = Field(default="auto", pattern=r"^(auto|en|ta)$")
     wake_word: bool = False
     tts_enabled: bool = True
-    tts_engine: str = Field(default="auto", pattern=r"^(auto|piper|edge|pyttsx3)$")
+    tts_engine: str = Field(
+        default="auto", pattern=r"^(auto|piper|elevenlabs|edge|pyttsx3)$"
+    )
     tts_voice: str = Field(default="", max_length=256)
     tts_speed: float = Field(default=1.0, ge=0.5, le=2.0)
     network_tts: bool = False
+    elevenlabs_model: str = Field(
+        default="eleven_flash_v2_5",
+        pattern=r"^(eleven_flash_v2_5|eleven_turbo_v2_5|eleven_multilingual_v2)$",
+    )
+    realtime_voice: bool = True
 
 
 class Settings(BaseModel):
