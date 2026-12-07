@@ -13,7 +13,7 @@ from dot.config.settings import Settings
 from dot.core.agent import direct_call
 from dot.providers.client import Chunk
 from dot.providers.profiles import defaults
-from dot.security.permissions import Blocked, Permissions, Risk
+from dot.security.permissions import AccessMode, Blocked, Permissions, Risk
 from dot.tools import registry, web
 from dot.tools.registry import Tool
 from dot.ui import desktop_bridge
@@ -255,3 +255,97 @@ async def test_notes_reminders_and_web_ssrf(
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fake_getaddrinfo)
     with pytest.raises(Blocked, match="Private"):
         await web.fetch("https://example.com/private")
+
+
+@pytest.mark.asyncio
+async def test_ask_and_full_access_modes_enforce_critical_path_rules(
+    desktop: DesktopBridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(desktop.context.permissions.roots[0])
+    outside_dir = root.parent / "system_scope_test"
+    outside_dir.mkdir(exist_ok=True)
+    try:
+        # 1. ASK mode allows outside roots, but ALWAYS requires confirmation even for list_files.
+        assert "ask" in desktop.setAccessMode("ask").lower()
+        prompts: list[str] = []
+
+        def record_and_allow(tok: str, details: str) -> None:
+            prompts.append(details)
+            desktop.decide(tok, True)
+
+        desktop.approval.connect(record_and_allow)
+        await desktop.perform("list", "list_files", {"path": str(outside_dir)}, True)
+        assert len(prompts) == 1
+
+        # 2. FULL mode allows normal user folders & files automatically (without approval).
+        prompts.clear()
+        assert "full" in desktop.setAccessMode("full").lower()
+        sub = outside_dir / "new_folder"
+        doc = sub / "hello.py"
+        await desktop.perform("mkdir", "create_folder", {"path": str(sub)}, True)
+        await desktop.perform(
+            "create", "create_file", {"path": str(doc), "text": "print(1)"}, True
+        )
+        assert "hello.py" in await desktop.perform(
+            "list", "list_files", {"path": str(sub)}, True
+        )
+        assert (
+            await desktop.perform("read", "read_file", {"path": str(doc)}, True)
+            == "print(1)"
+        )
+        assert prompts == []
+
+        # 3. FULL mode: critical system folders allow READ-ONLY automatically,
+        #    but WRITE/DELETE forces mandatory CONFIRM even with SAFE override!
+        windir = Path(os.environ["WINDIR"]).resolve()
+        await desktop.perform("list win", "list_files", {"path": str(windir)}, True)
+        assert prompts == []
+
+        desktop.providers.persist(
+            permissions=Permissions(
+                mode=AccessMode.FULL,
+                roots=[str(root)],
+                overrides={"create_file": Risk.SAFE, "delete_file": Risk.SAFE},
+            )
+        )
+        executor = AsyncMock()
+        monkeypatch.setattr(Tool, "run", executor)
+        desktop.approval.disconnect(record_and_allow)
+        critical_warnings: list[str] = []
+
+        def decline_critical(tok: str, details: str) -> None:
+            critical_warnings.append(details)
+            desktop.decide(tok, False)
+
+        desktop.approval.connect(decline_critical)
+        with pytest.raises(Blocked, match="declined"):
+            await desktop.perform(
+                "write critical",
+                "create_file",
+                {"path": str(windir / "dot_should_not_write.txt"), "text": "x"},
+                True,
+            )
+        assert len(critical_warnings) == 1
+        assert "Critical system folder" in critical_warnings[0]
+        executor.assert_not_awaited()
+
+        # 4. DOT's own appdata & .ssh remain non-overridably BLOCKED even in FULL mode.
+        from platformdirs import user_config_path
+
+        dot_cfg = user_config_path("DOT", appauthor=False) / "settings.json"
+        with pytest.raises(Blocked):
+            await desktop.perform("read dot", "read_file", {"path": str(dot_cfg)}, True)
+        with pytest.raises(Blocked):
+            await desktop.perform(
+                "read ssh",
+                "read_file",
+                {"path": str(Path.home() / ".ssh" / "id_rsa")},
+                True,
+            )
+    finally:
+        for child in sorted(outside_dir.rglob("*"), reverse=True):
+            if child.is_file():
+                child.unlink()
+            elif child.is_dir():
+                child.rmdir()
+        outside_dir.rmdir()

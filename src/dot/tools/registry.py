@@ -108,38 +108,47 @@ TOOLS = {
         ),
         tool(
             "list_files",
-            "List a scoped directory; Downloads is a supported alias.",
+            "List files and folders in a directory (supports full paths or aliases like Downloads, Desktop, Documents, Home).",
             Risk.SAFE,
             path="path",
         ),
-        tool("open_folder", "Open a scoped folder in Explorer.", path="path"),
-        tool("open_file", "Open a scoped text document in Notepad.", path="path"),
+        tool(
+            "open_folder",
+            "Open a folder in Windows Explorer (supports full paths or Desktop/Documents/Downloads aliases).",
+            path="path",
+        ),
+        tool(
+            "create_folder",
+            "Create a new directory inside an existing parent folder.",
+            path="path",
+        ),
+        tool("open_file", "Open a document in Notepad.", path="path"),
         tool(
             "read_file",
-            "Display up to 8,000 characters of a scoped text document locally.",
+            "Display up to 8,000 characters of a text/config/code file locally.",
             path="path",
         ),
         tool(
             "create_file",
-            "Create a new text document. Existing files are preserved.",
+            "Create a new file. Existing files are preserved.",
             path="path",
             text="text",
         ),
         tool(
             "move_file",
-            "Move a text document to a new path.",
+            "Move a file to a new path.",
             path="path",
             destination="path",
         ),
         tool(
             "copy_file",
-            "Copy a text document to a new path.",
+            "Copy a file to a new path.",
             path="path",
             destination="path",
         ),
         tool(
             "delete_file",
-            "Move a scoped text document to the Windows recycle bin.",
+            "Move a file to the Windows recycle bin.",
             path="path",
         ),
         tool(
@@ -194,16 +203,19 @@ def validated(name: str, args: dict[str, Any], ctx: Context) -> dict[str, Any]:
             p = scoped(
                 args[field],
                 ctx.permissions,
-                directory=name in {"open_folder", "list_files"},
+                directory=name in {"open_folder", "list_files", "create_folder"},
                 png=name == "screenshot",
+                create=name in {"create_file", "create_folder", "screenshot"},
+                open_only=name == "open_file",
             )
             if (
-                field == "destination" or name in {"create_file", "screenshot"}
+                field == "destination"
+                or name in {"create_file", "create_folder", "screenshot"}
             ) and p.exists():
                 raise Blocked("Destination already exists.")
             if (
                 field == "path"
-                and name not in {"create_file", "screenshot"}
+                and name not in {"create_file", "create_folder", "screenshot"}
                 and not p.exists()
             ):
                 raise Blocked("Target does not exist.")
@@ -279,7 +291,19 @@ async def execute(name: str, a: dict[str, Any], ctx: Context) -> str:
         )
     elif name == "list_files":
         with os.scandir(path) as files:
-            return "\n".join(e.name for e in itertools.islice(files, 150)) or "(empty)"
+            entries = sorted(
+                itertools.islice(files, 150),
+                key=lambda e: (not e.is_dir(follow_symlinks=False), e.name.casefold()),
+            )
+            return (
+                "\n".join(
+                    f"[DIR] {e.name}" if e.is_dir(follow_symlinks=False) else e.name
+                    for e in entries
+                )
+                or "(empty)"
+            )
+    elif name == "create_folder":
+        path.mkdir(parents=False, exist_ok=False)
     elif name == "open_file":
         desktop.open_notepad(path)
     elif name == "open_folder":
@@ -290,7 +314,9 @@ async def execute(name: str, a: dict[str, Any], ctx: Context) -> str:
         if len(data) > 131072:
             raise Blocked("Text documents are limited to 128 KiB.")
         if name == "read_file":
-            return data.decode("utf-8-sig")[:8000]
+            if b"\x00" in data[:1024]:
+                raise Blocked("Binary files cannot be displayed as text.")
+            return data.decode("utf-8-sig", errors="replace")[:8000]
         write_new(Path(a["destination"]), data)
     elif name == "create_file":
         write_new(path, a["text"].encode())

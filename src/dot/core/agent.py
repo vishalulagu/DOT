@@ -12,8 +12,17 @@ def direct_call(text: str) -> tuple[str, dict[str, Any]] | None:
     normalized = text.strip().rstrip(".!?")
     if normalized.casefold() in {"open notepad", "open calculator"}:
         return "open_app", {"app": normalized.casefold().split()[1]}
-    if normalized.casefold() == "list files in downloads":
-        return "list_files", {"path": "Downloads"}
+    if match := re.fullmatch(r"list files in (.+)", normalized, re.IGNORECASE):
+        target = match[1].strip('"')
+        return "list_files", {
+            "path": "Downloads" if target.casefold() == "downloads" else target
+        }
+    if match := re.fullmatch(r"open folder (.+)", normalized, re.IGNORECASE):
+        return "open_folder", {"path": match[1].strip('"')}
+    if match := re.fullmatch(r"create folder (.+)", normalized, re.IGNORECASE):
+        return "create_folder", {"path": match[1].strip('"')}
+    if match := re.fullmatch(r"read file (.+)", normalized, re.IGNORECASE):
+        return "read_file", {"path": match[1].strip('"')}
     if match := re.fullmatch(r"(?:recycle|delete) (.+)", normalized, re.IGNORECASE):
         return "delete_file", {"path": match[1].strip('"')}
     if text.startswith("/tool "):
@@ -30,7 +39,9 @@ async def propose(
 ) -> tuple[str, list[tuple[str, dict[str, Any]]]]:
     # Only this user turn enters planning. A separate, tool-free call handles observations.
     prompt = (
-        "Reply concisely and honestly in the user's language. Propose only the desktop actions explicitly requested below. Use at most four calls. Ask for missing details.\nUser request:\n"
+        "Reply concisely and honestly in the user's language. Propose only the desktop actions explicitly requested below. "
+        "Use at most four calls. For files and folders, you can use aliases like Downloads, Desktop, Documents, Pictures, Home, or full Windows paths. "
+        "Ask for missing details.\nUser request:\n"
         + text
     )
     calls: dict[int, dict[str, str]] = {}

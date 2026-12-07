@@ -98,6 +98,13 @@ byId("mic").onclick=()=>{cancelStream(); if (voice) voice.toggleMic(); else setS
 byId("ptt").onpointerdown=e=>{ if (voice) { try { e.currentTarget.setPointerCapture(e.pointerId); } catch {} voice.startPtt(); } };
 byId("ptt").onpointerup=()=>{ if (voice) voice.stopPtt(); };
 byId("ptt").onpointercancel=()=>{ if (voice) voice.stopPtt(); };
+if (byId("toolsToggle")) {
+  byId("toolsToggle").onclick = () => {
+    toolsEnabled = !toolsEnabled;
+    byId("toolsToggle").setAttribute("aria-pressed", String(toolsEnabled));
+    byId("toolsToggle").textContent = toolsEnabled ? "Tools ON" : "Tools OFF";
+  };
+}
 byId("stop").onclick=()=>{desktop.stop();};
 model.onchange=()=>{const option=model.selectedOptions[0]; providers.activate(option.dataset.provider || "",option.text);};
 byId("timerToggle").onclick=()=>{byId("input").value='/tool remind {"seconds":300,"text":"Timer finished"}';byId("input").focus();};

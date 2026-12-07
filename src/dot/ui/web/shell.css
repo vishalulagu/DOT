@@ -33,3 +33,5 @@ body.compact main{grid-template-columns:1fr}body.compact aside{display:none}
 #mic[aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:#1b1610}
 #mic[aria-pressed=true] .micSlash{display:none}
 #mic[aria-pressed=true] .micDot{background:#5ee29b;box-shadow:0 0 6px #5ee29b}
+#toolsToggle[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+#permMode{max-width:155px}

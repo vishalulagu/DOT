@@ -4,6 +4,7 @@ import stat
 from enum import StrEnum
 from pathlib import Path, PureWindowsPath
 
+from platformdirs import user_config_path
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -13,12 +14,46 @@ class Risk(StrEnum):
     BLOCKED = "BLOCKED"
 
 
+class AccessMode(StrEnum):
+    SCOPED = "scoped"
+    ASK = "ask"
+    FULL = "full"
+
+
 class Blocked(ValueError):
     pass
 
 
+FILE_READ_TOOLS = frozenset({"list_files", "read_file", "open_folder", "open_file"})
+FILE_WRITE_TOOLS = frozenset(
+    {"create_file", "create_folder", "move_file", "copy_file", "delete_file"}
+)
+FILE_TOOLS = FILE_READ_TOOLS | FILE_WRITE_TOOLS
+
+_SENSITIVE_PARTS = frozenset(
+    {".ssh", ".gnupg", ".aws", ".kube", ".azure", "system volume information", "recovery", "boot"}
+)
+_CRITICAL_PARTS = frozenset(
+    {
+        "windows",
+        "system32",
+        "syswow64",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "recovery",
+        "boot",
+        "system volume information",
+    }
+)
+_EXECUTABLE_SUFFIXES = frozenset(
+    {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".msi", ".scr", ".com", ".cpl", ".msc", ".reg"}
+)
+
+
 class Permissions(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+    mode: AccessMode = AccessMode.SCOPED
     roots: list[str] = Field(
         default_factory=lambda: [str(Path.home() / "Downloads")], max_length=32
     )
@@ -32,28 +67,10 @@ class Permissions(BaseModel):
         return max(levels, key=list(Risk).index)
 
 
-def local_path(raw: str) -> Path:
-    p = Path(raw)
-    if not p.is_absolute() or not p.drive or not p.drive.endswith(":"):
-        raise Blocked("A local absolute drive path is required.")
-    if ctypes.windll.kernel32.GetDriveTypeW(str(p.anchor)) != 3:
-        raise Blocked("Choose a fixed local drive.")
-    for part in p.parts[1:]:
-        if (
-            part.startswith((".", "$"))
-            or part.casefold() in {"system volume information", "recovery", "boot"}
-            or part.endswith((" ", "."))
-            or ":" in part
-            or "~" in part
-            or PureWindowsPath(part).is_reserved()
-            or any(ord(c) < 32 or c in '<>"|?*' for c in part)
-        ):
-            raise Blocked("Hidden, device and ambiguous paths are blocked.")
-    resolved = p.resolve()
-    if resolved != p:
-        raise Blocked("Redirected paths are blocked.")
-    protected = [
-        Path(os.environ[k])
+def critical_roots() -> list[Path]:
+    """Return resolved critical Windows system and application data folders."""
+    roots = [
+        Path(os.environ[k]).resolve()
         for k in (
             "WINDIR",
             "ProgramFiles",
@@ -64,7 +81,66 @@ def local_path(raw: str) -> Path:
         )
         if k in os.environ
     ]
-    if any(resolved.is_relative_to(root) for root in protected):
+    return roots
+
+
+def is_critical_path(path: Path) -> bool:
+    """Return True if path resides inside a critical OS, program, or drive-root location."""
+    if path == Path(path.anchor):
+        return True
+    if any(path.is_relative_to(root) for root in critical_roots()):
+        return True
+    return any(part.casefold() in _CRITICAL_PARTS for part in path.parts[1:])
+
+
+def _dot_data_root() -> Path:
+    return user_config_path("DOT", appauthor=False).resolve()
+
+
+def resolve_alias(raw: str) -> str:
+    aliases = {
+        "downloads": Path.home() / "Downloads",
+        "desktop": Path.home() / "Desktop",
+        "documents": Path.home() / "Documents",
+        "pictures": Path.home() / "Pictures",
+        "music": Path.home() / "Music",
+        "videos": Path.home() / "Videos",
+        "home": Path.home(),
+        "userprofile": Path.home(),
+    }
+    target = aliases.get(raw.strip().casefold())
+    return str(target) if target else raw
+
+
+def local_path(
+    raw: str, *, allow_protected: bool = False, allow_dotfiles: bool = False
+) -> Path:
+    p = Path(raw)
+    if not p.is_absolute() or not p.drive or not p.drive.endswith(":"):
+        raise Blocked("A local absolute drive path is required.")
+    if ctypes.windll.kernel32.GetDriveTypeW(str(p.anchor)) != 3:
+        raise Blocked("Choose a fixed local drive.")
+    for part in p.parts[1:]:
+        folded = part.casefold()
+        if (
+            part.startswith("$")
+            or (part.startswith(".") and (not allow_dotfiles or folded in _SENSITIVE_PARTS))
+            or folded in _SENSITIVE_PARTS
+            or part.endswith((" ", "."))
+            or ":" in part
+            or "~" in part
+            or PureWindowsPath(part).is_reserved()
+            or any(ord(c) < 32 or c in '<>"|?*' for c in part)
+        ):
+            raise Blocked("Hidden, device, credential and ambiguous paths are blocked.")
+    resolved = p.resolve()
+    if resolved != p:
+        raise Blocked("Redirected paths are blocked.")
+    if resolved.is_relative_to(_dot_data_root()):
+        raise Blocked("DOT application settings and logs are protected.")
+    if not allow_protected and any(
+        resolved.is_relative_to(root) for root in critical_roots()
+    ):
         raise Blocked("System and application data are protected.")
     for component in [p, *p.parents]:
         if (
@@ -83,23 +159,90 @@ def checked_root(raw: str) -> Path:
 
 
 def scoped(
-    raw: str, permissions: Permissions, *, directory: bool = False, png: bool = False
+    raw: str,
+    permissions: Permissions,
+    *,
+    directory: bool = False,
+    png: bool = False,
+    create: bool = False,
+    open_only: bool = False,
 ) -> Path:
-    if raw.casefold() == "downloads":
-        raw = str(Path.home() / "Downloads")
-    p = local_path(raw)
-    if not any(p.is_relative_to(checked_root(root)) for root in permissions.roots):
-        raise Blocked("Target is outside allowed folders.")
-    if directory:
-        if not p.is_dir():
-            raise Blocked("Expected an existing directory.")
-    else:
-        if p.suffix.lower() not in (
+    expanded = resolve_alias(raw)
+    is_scoped_mode = permissions.mode == AccessMode.SCOPED
+    p = local_path(
+        expanded,
+        allow_protected=not is_scoped_mode,
+        allow_dotfiles=not is_scoped_mode,
+    )
+    if is_scoped_mode:
+        if not any(p.is_relative_to(checked_root(root)) for root in permissions.roots):
+            raise Blocked("Target is outside allowed folders.")
+        if not directory and p.suffix.lower() not in (
             {".png"} if png else {".txt", ".md", ".csv", ".log"}
         ):
             raise Blocked("Select a supported document type.")
+    else:
+        if not directory:
+            if png and p.suffix.lower() != ".png":
+                raise Blocked("Screenshots must be saved as .png files.")
+            if open_only and p.suffix.lower() in _EXECUTABLE_SUFFIXES:
+                raise Blocked("Launching executable files directly is blocked.")
+    if directory:
+        if create:
+            if not p.parent.is_dir():
+                raise Blocked("Parent folder is missing.")
+        elif not p.is_dir():
+            raise Blocked("Expected an existing directory.")
+    else:
         if p.exists() and (not p.is_file() or p.stat().st_nlink != 1):
             raise Blocked("Expected a regular, unlinked file.")
         if not p.parent.is_dir():
             raise Blocked("Parent folder is missing.")
     return p
+
+
+def evaluate_policy(
+    permissions: Permissions,
+    name: str,
+    minimum: Risk,
+    direct: bool,
+    paths: list[Path],
+) -> tuple[Risk, str]:
+    """Compute enforceable Risk and reason in Python code for a validated tool call."""
+    override = permissions.overrides.get(name, Risk.SAFE)
+    if override == Risk.BLOCKED or minimum == Risk.BLOCKED:
+        return Risk.BLOCKED, "This tool is blocked."
+
+    if name not in FILE_TOOLS:
+        return permissions.decision(name, minimum, direct), ""
+
+    critical = any(is_critical_path(p) for p in paths)
+    is_write = name in FILE_WRITE_TOOLS
+
+    if permissions.mode == AccessMode.SCOPED:
+        return permissions.decision(name, minimum, direct), ""
+
+    if permissions.mode == AccessMode.ASK:
+        reason = (
+            "Critical system folder: explicit permission required."
+            if critical
+            else "Ask mode: confirm system file or folder access."
+        )
+        return Risk.CONFIRM, reason
+
+    # AccessMode.FULL:
+    # Critical system folders are strictly read-only automatically; any write/modify/delete
+    # targeting them ALWAYS forces CONFIRM in code regardless of direct flag or overrides.
+    if critical and is_write:
+        return (
+            Risk.CONFIRM,
+            "Critical system folder: read-only in Full Access — approve explicitly to write, move, or delete.",
+        )
+
+    levels = [Risk.SAFE, override]
+    if permissions.ask:
+        levels.append(Risk.CONFIRM)
+    risk = max(levels, key=list(Risk).index)
+    return risk, (
+        "Critical system folder (read-only access)." if critical and risk == Risk.SAFE else ""
+    )

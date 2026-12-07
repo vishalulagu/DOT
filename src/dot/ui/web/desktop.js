@@ -1,8 +1,10 @@
 "use strict";
-let desktop, approvalId = "";
+let desktop, approvalId = "", toolsEnabled = true;
 const cpuHistory = [], networkHistory = [];
 function desktopCommand(text) {
-  return /^(?:open (?:notepad|calculator)[.!?]?$|list files in downloads[.!?]?$|(?:delete|recycle) .+)/i.test(text.trim()) || text.startsWith("/tool ") || text.startsWith("/do ");
+  const t = text.trim();
+  if (/^(?:open (?:notepad|calculator)[.!?]?$|(?:list files in|open folder|create folder|read file) .+|(?:delete|recycle) .+)/i.test(t) || t.startsWith("/tool ") || t.startsWith("/do ")) return true;
+  return Boolean(toolsEnabled && typeof providerState !== "undefined" && providerState.active);
 }
 function spark(id, history, value, maximum) {
   history.push(value);
@@ -31,6 +33,19 @@ function connectDesktop(bridge) {
       transcript.replaceChildren();
       for(const msg of cfg.history)appendMessage(msg.author||msg.role,msg.content);
     }
+    if(byId("permMode")&&cfg.policy&&cfg.policy.mode){
+      byId("permMode").value=cfg.policy.mode;
+    }
+  });
+  if(byId("permMode")){
+    byId("permMode").onchange=()=>desktop.setAccessMode(byId("permMode").value,msg=>{
+      record(msg);
+      if(byId("voiceBanner"))byId("voiceBanner").textContent=msg;
+    });
+  }
+  bridge.policyChanged.connect(mode=>{
+    if(byId("permMode"))byId("permMode").value=mode;
+    if(byId("overlay").open && tab==="Permissions")desktopSettings("Permissions",byId("options"));
   });
   bridge.snapshot.connect(raw=>{
     const {stats:s,timers}=JSON.parse(raw);
@@ -111,10 +126,18 @@ function desktopSettings(name,root) {
     function field(title,control){
       const label=document.createElement("label");label.append(title,control);form.append(label);
     }
+    const modeSel=document.createElement("select");
+    for(const [val,label] of [
+      ["scoped","Scoped folders (Allowed roots only)"],
+      ["ask","Ask every time (All system drives, confirm each access)"],
+      ["full","Full access (Critical system folders read-only; ask on write/delete)"]
+    ]) modeSel.add(new Option(label,val));
+    modeSel.value=state.policy.mode||"scoped";
+    field("File & folder access mode",modeSel);
     const ask=document.createElement("input");ask.type="checkbox";ask.checked=state.policy.ask;
     field("Ask before every action",ask);
     const roots=document.createElement("textarea");roots.rows=3;roots.value=state.policy.roots.join("\n");
-    field("Allowed working directories · one per line",roots);
+    field("Allowed working directories (Scoped mode) · one per line",roots);
     const selects={};
     for(const [tool,risk] of Object.entries(state.tools)){
       const select=document.createElement("select");
@@ -123,11 +146,13 @@ function desktopSettings(name,root) {
       selects[tool]=select;field(tool,select);
     }
     const save=document.createElement("button");save.textContent="Save permissions";form.append(save);
-    const status=document.createElement("p");status.setAttribute("role","status");form.append(status);root.append(form);
+    const note=document.createElement("p");
+    note.textContent="Python policy always protects DOT data/credentials and forces explicit approval before writing, moving, or deleting inside critical OS/Program/AppData folders even in Full Access mode.";
+    const status=document.createElement("p");status.setAttribute("role","status");form.append(status);root.append(note,form);
     form.onsubmit=e=>{
       e.preventDefault();
       const overrides=Object.fromEntries(Object.entries(selects).map(([k,v])=>[k,v.value]));
-      bridgeSave({ask:ask.checked,roots:roots.value.split("\n").map(s=>s.trim()).filter(Boolean),overrides});
+      bridgeSave({mode:modeSel.value,ask:ask.checked,roots:roots.value.split("\n").map(s=>s.trim()).filter(Boolean),overrides});
     };
     function bridgeSave(policy){desktop.configure(JSON.stringify(policy),message=>status.textContent=message);}
   });

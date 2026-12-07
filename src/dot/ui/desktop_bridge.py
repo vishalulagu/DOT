@@ -13,7 +13,14 @@ from dot.core.agent import direct_call, propose
 from dot.platform.desktop import guard_paths, telemetry
 from dot.providers.client import ProviderError
 from dot.providers.runtime import conversation
-from dot.security.permissions import Blocked, Permissions, Risk, checked_root
+from dot.security.permissions import (
+    AccessMode,
+    Blocked,
+    Permissions,
+    Risk,
+    checked_root,
+    evaluate_policy,
+)
 from dot.tools.registry import TOOLS, Context, validated
 from dot.ui.provider_bridge import ProviderBridge
 
@@ -23,6 +30,7 @@ class DesktopBridge(QObject):
     dismiss = Signal(str)
     activity = Signal(str, str)
     snapshot = Signal(str)
+    policyChanged = Signal(str)
 
     def __init__(self, providers: ProviderBridge, hwnd: int) -> None:
         super().__init__(providers)
@@ -66,9 +74,22 @@ class DesktopBridge(QObject):
             if set(p.overrides) - TOOLS.keys():
                 raise ValueError()
             self.providers.persist(permissions=p.model_copy(update={"roots": roots}))
+            self.policyChanged.emit(p.mode.value)
             return "Permissions saved."
         except (ValueError, OSError):
             return "Invalid permissions. Choose existing local work folders."
+
+    @Slot(str, result=str)
+    def setAccessMode(self, mode: str) -> str:
+        try:
+            selected = AccessMode(mode)
+            updated = self.context.permissions.model_copy(update={"mode": selected})
+            self.providers.persist(permissions=updated)
+            self.policyChanged.emit(selected.value)
+            self.activity.emit("status", f"Access mode · {selected.value}")
+            return f"Access mode set to {selected.value}."
+        except (ValueError, OSError):
+            return "Could not update access mode."
 
     @Slot()
     def tick(self) -> None:
@@ -132,10 +153,10 @@ class DesktopBridge(QObject):
                 raise Blocked("Command exceeds the length limit.")
             direct = direct_call(text)
             profile = None
+            request = text[4:].strip() if text.startswith("/do ") else text.strip()
             if direct:
                 calls = [direct]
-            elif text.startswith("/do "):
-                request = text[4:].strip()
+            else:
                 if not request:
                     raise Blocked("Describe the desktop action after /do.")
                 profile = next(
@@ -148,13 +169,14 @@ class DesktopBridge(QObject):
                 )
                 if not profile:
                     raise Blocked(
-                        "Select an enabled provider to plan a desktop request."
+                        "Select an enabled provider to plan a desktop request, or use a direct command."
                     )
                 reply, calls = await propose(profile, request)
                 if not calls:
-                    self.activity.emit("result", reply or "No action proposed.")
-            else:
-                raise Blocked("Use a desktop command or /do followed by your request.")
+                    answer = reply or "No action proposed."
+                    self.activity.emit("result", answer)
+                    self.journal.add_message("user", "YOU", text)
+                    self.journal.add_message("assistant", profile.name, answer)
             completed = []
             outputs = []
             for name, args in calls:
@@ -174,7 +196,7 @@ class DesktopBridge(QObject):
                     "Reply briefly in the user's language. These tools completed: "
                     + json.dumps(completed)
                     + ". Contents were displayed locally. User request: "
-                    + text[4:]
+                    + request
                 )
                 answer = ""
                 async for _, chunk in conversation(
@@ -221,9 +243,12 @@ class DesktopBridge(QObject):
             ctx = self.context
             values = validated(name, args, ctx)
             tool = TOOLS[name]
-            risk = ctx.permissions.decision(name, tool.risk, direct)
+            paths = [Path(v) for k, v in values.items() if k in {"path", "destination"}]
+            risk, reason = evaluate_policy(
+                ctx.permissions, name, tool.risk, direct, paths
+            )
             if risk == Risk.BLOCKED:
-                raise Blocked("This tool is blocked.")
+                raise Blocked(reason or "This tool is blocked.")
             snapshot = {
                 k: Path(v).stat()
                 for k, v in values.items()
@@ -232,13 +257,16 @@ class DesktopBridge(QObject):
             if risk == Risk.CONFIRM:
                 future = asyncio.get_running_loop().create_future()
                 self.pending = (ident, future)
+                payload: dict[str, Any] = {
+                    "request": request,
+                    "tool": name,
+                    "arguments": values,
+                }
+                if reason:
+                    payload["warning"] = reason
                 self.approval.emit(
                     ident,
-                    json.dumps(
-                        {"request": request, "tool": name, "arguments": values},
-                        ensure_ascii=False,
-                        indent=2,
-                    ),
+                    json.dumps(payload, ensure_ascii=False, indent=2),
                 )
                 try:
                     if not await asyncio.wait_for(future, 60):
@@ -252,11 +280,15 @@ class DesktopBridge(QObject):
                         self.pending = None
                     self.dismiss.emit(ident)
             fresh = self.context
-            paths = [Path(v) for k, v in values.items() if k in {"path", "destination"}]
             with guard_paths(paths, name not in {"move_file", "delete_file"}):
+                fresh_values = validated(name, args, fresh)
+                fresh_risk, _ = evaluate_policy(
+                    fresh.permissions, name, tool.risk, direct, paths
+                )
                 if (
                     fresh.permissions != ctx.permissions
-                    or validated(name, args, fresh) != values
+                    or fresh_values != values
+                    or fresh_risk != risk
                 ):
                     raise Blocked("Target or permissions changed.")
                 for key, old in snapshot.items():
