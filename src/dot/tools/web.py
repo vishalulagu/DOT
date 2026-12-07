@@ -14,6 +14,7 @@ _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+_WIKI_UA = "DOTDesktop/1.0 (https://localhost)"
 
 
 def public_url(raw: str) -> httpx.URL:
@@ -59,7 +60,11 @@ def _plain_text(html_fragment: str) -> str:
 
 
 async def _fetch_body(
-    raw: str, allowed_types: set[str], *, user_agent: str | None = None
+    raw: str,
+    allowed_types: set[str],
+    *,
+    user_agent: str | None = None,
+    max_bytes: int = 512000,
 ) -> tuple[str, str]:
     url = public_url(raw)
     headers = {
@@ -94,7 +99,7 @@ async def _fetch_body(
                 raise Blocked("Unsupported response format.")
             data = bytearray()
             async for block in r.aiter_raw():
-                if len(data) + len(block) > 512000:
+                if len(data) + len(block) > max_bytes:
                     raise Blocked("Page exceeds the size limit.")
                 data.extend(block)
             return kind, data.decode(r.encoding or "utf-8", errors="replace")
@@ -107,7 +112,7 @@ async def fetch(raw: str) -> str:
     return text[:8000]
 
 
-def _parse_rss_results(xml_text: str, limit: int = 6) -> list[dict[str, str]]:
+def _parse_rss_results(xml_text: str, limit: int = 5) -> list[dict[str, str]]:
     lowered = xml_text[:2048].casefold()
     if "<!doctype" in lowered or "<!entity" in lowered:
         raise Blocked("Unsafe XML payload.")
@@ -116,39 +121,90 @@ def _parse_rss_results(xml_text: str, limit: int = 6) -> list[dict[str, str]]:
     for item in root.findall(".//item"):
         title = _plain_text(item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
+        pub = (item.findtext("pubDate") or "").strip()
         snippet = _plain_text(item.findtext("description") or "").strip()
         if not title and not snippet:
             continue
-        results.append(
-            {
-                "title": title[:180],
-                "url": link[:400],
-                "snippet": snippet[:320],
-            }
-        )
+        entry: dict[str, str] = {
+            "source": "news",
+            "title": title[:200],
+            "url": link[:400],
+        }
+        if pub:
+            entry["published"] = pub[:60]
+        if snippet and snippet != title:
+            entry["snippet"] = snippet[:260]
+        results.append(entry)
         if len(results) >= limit:
             break
     return results
 
 
+async def _search_wikipedia(query: str) -> list[dict[str, str]]:
+    url = "https://en.wikipedia.org/w/api.php?" + urlencode(
+        {
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": query,
+            "gsrlimit": 4,
+            "prop": "extracts|info",
+            "inprop": "url",
+            "exintro": 1,
+            "explaintext": 1,
+            "exchars": 400,
+            "format": "json",
+        }
+    )
+    _, body = await _fetch_body(
+        url, {"application/json"}, user_agent=_WIKI_UA, max_bytes=512000
+    )
+    payload = json.loads(body)
+    pages = sorted(
+        payload.get("query", {}).get("pages", {}).values(),
+        key=lambda p: p.get("index", 99),
+    )
+    results: list[dict[str, str]] = []
+    for page in pages[:3]:
+        extract = " ".join(str(page.get("extract", "")).split())
+        title = str(page.get("title", "")).strip()
+        page_url = str(page.get("fullurl", "")).strip()
+        if not title or not extract:
+            continue
+        results.append(
+            {
+                "source": "wikipedia",
+                "title": title[:180],
+                "url": page_url[:400],
+                "snippet": extract[:360],
+            }
+        )
+    return results
+
+
+async def _search_google_news(query: str) -> list[dict[str, str]]:
+    url = "https://news.google.com/rss/search?" + urlencode(
+        {"q": query, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"}
+    )
+    xml_types = {"text/xml", "application/xml", "application/rss+xml", "text/plain"}
+    _, body = await _fetch_body(
+        url, xml_types, user_agent=_BROWSER_UA, max_bytes=1048576
+    )
+    return _parse_rss_results(body, limit=5)
+
+
 async def search_web(query: str) -> str:
-    """Run a bounded SSRF-guarded live web search and return structured results JSON."""
+    """Run concurrent SSRF-guarded Wikipedia and news search and return JSON."""
     cleaned = query.strip()
     if not cleaned or len(cleaned) > 500 or any(ord(c) < 32 for c in cleaned):
         raise Blocked("Invalid search query.")
-    endpoints = [
-        "https://www.bing.com/search?" + urlencode({"q": cleaned, "format": "rss"}),
-        "https://news.google.com/rss/search?"
-        + urlencode({"q": cleaned, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"}),
-    ]
-    xml_types = {"text/xml", "application/xml", "application/rss+xml", "text/plain"}
-    results: list[dict[str, str]] = []
-    for endpoint in endpoints:
-        try:
-            _, body = await _fetch_body(endpoint, xml_types, user_agent=_BROWSER_UA)
-            results = _parse_rss_results(body)
-            if results:
-                break
-        except (httpx.HTTPError, ET.ParseError, TimeoutError):
-            continue
-    return json.dumps({"query": cleaned, "results": results}, ensure_ascii=False)
+    wiki_res, news_res = await asyncio.gather(
+        _search_wikipedia(cleaned),
+        _search_google_news(cleaned),
+        return_exceptions=True,
+    )
+    combined: list[dict[str, str]] = []
+    if isinstance(wiki_res, list):
+        combined.extend(wiki_res)
+    if isinstance(news_res, list):
+        combined.extend(news_res)
+    return json.dumps({"query": cleaned, "results": combined}, ensure_ascii=False)

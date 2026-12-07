@@ -188,7 +188,7 @@ TOOLS = {
         tool("open_url", "Open an HTTPS link in the default browser.", url="url"),
         tool(
             "web_search",
-            "Search the live web and return top result titles, URLs, and snippets for answering real-time or factual questions.",
+            "Search Wikipedia and live news (pass crisp English search keywords) to answer current events, facts, or online queries.",
             Risk.SAFE,
             query="text",
         ),

@@ -52,7 +52,7 @@ async def propose(
     prompt = (
         "Follow DOT's language policy (default English, Tanglish, or Tamil matching the user; switch only if the user uses another language).\n"
         "Propose only the desktop actions requested by the user (using conversation history to resolve follow-ups, pronouns, or clarification replies), using at most four tool calls.\n"
-        "Use `app_control` to close/minimize/tray/restore/compact DOT itself, `open_app` for Notepad/Calculator, `web_search` for live online info/facts/news/weather, `shell` for PowerShell/cmd commands (`cmd: ...`) or launching other Windows apps (e.g., `Start-Process microsoft.windows.camera:`, `Start-Process whatsapp:`), and aliases (Downloads, Desktop, Documents, Pictures, Music, Videos, Home) or full Windows paths for files.\n"
+        "Use `app_control` to close/minimize/tray/restore/compact DOT itself, `open_app` for Notepad/Calculator, `web_search` with clean English keywords for live online info/facts/news/weather, `shell` for PowerShell/cmd commands (`cmd: ...`) or launching other Windows apps (e.g., `Start-Process microsoft.windows.camera:`, `Start-Process whatsapp:`), and aliases (Downloads, Desktop, Documents, Pictures, Music, Videos, Home) or full Windows paths for files.\n"
         "If no tool is needed, answer concisely and honestly. If critical parameters are missing, ask briefly.\n\n"
         "User request:\n"
         + text

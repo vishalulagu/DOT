@@ -203,7 +203,7 @@ class DesktopBridge(QObject):
                     self.activity.emit("result", result[:12000])
                     local_outputs.append(result[:12000])
                 if name in {"system_info", "web_search"}:
-                    observations.append({"tool": name, "output": result[:4000]})
+                    observations.append({"tool": name, "output": result[:6000]})
                 completed.append(name)
             if completed:
                 rows: list[tuple[str, str, str]] = [("user", "YOU", text)]
@@ -220,7 +220,7 @@ class DesktopBridge(QObject):
                     + (
                         "Verified observations (JSON): "
                         + json.dumps(observations, ensure_ascii=False)
-                        + "\nRely strictly on these verified values and never claim you cannot see them."
+                        + "\nRely strictly on these verified values (prefer recent live search facts/dates over older training knowledge) and cite concise source titles where relevant."
                         if observations
                         else "Detailed local data outputs (files, notes, webpage text, command stdout) remain displayed only in the local console; acknowledge the completed action clearly without inventing unseen text."
                     )
