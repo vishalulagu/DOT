@@ -75,7 +75,8 @@ byId("command").onsubmit = event => {
   event.preventDefault();
   const input=byId("input"), text=input.value.trim();
   if (!text) return;
-  cancelStream(); appendMessage("YOU",text); input.value=""; input.focus();
+  cancelStream(); cancelLive(); appendMessage("YOU",text); input.value=""; input.focus();
+  if (providerState.active) { startLive(text); return; }
   setState("Thinking"); record("Simulated response requested");
   const reply=model.selectedIndex ? "Preview received. Ready." :
     "Your command reached the local HUD. This simulated response shows how DOT will stream a reply.";
@@ -88,8 +89,8 @@ byId("command").onsubmit = event => {
 };
 states.onchange=()=>{cancelStream();setState(states.value);};
 byId("mic").onclick=()=>{cancelStream();setState(states.value==="Listening"?"Idle":"Listening");};
-byId("stop").onclick=()=>{cancelStream();setState("Idle");record("Preview stopped");};
-model.onchange=()=>setModel(model.value);
+byId("stop").onclick=()=>{cancelStream();cancelLive();setState("Idle");record("Stopped");};
+model.onchange=()=>{const option=model.selectedOptions[0]; providers.activate(option.dataset.provider || "",option.text);};
 byId("timerToggle").onclick=()=>{
   if (deadline) { updateClock(); deadline=0; }
   else { remaining ||= 300; deadline=Date.now()+remaining*1000; }
@@ -99,7 +100,7 @@ const tabs = ["Providers","Voice","Permissions","Appearance","General","Logs"];
 const descriptions = {
   Voice:"Mic preview drives the listening animation. Audio capture is offline.",
   Permissions:"Desktop actions are unavailable in this preview.",
-  General:"Local HUD preview. System telemetry and assistant replies are simulated.",
+  General:"System telemetry is simulated. Provider chat sends messages to your selected endpoint.",
 };
 function showTab(name) {
   tab=name;
@@ -115,9 +116,7 @@ function showTab(name) {
     speed.value=String(gain); speed.onchange=()=>{gain=Number(speed.value);setState(states.value);};
     const speedLabel=document.createElement("label"); speedLabel.append("Preview intensity ",speed); options.append(speedLabel);
   } else if (name === "Providers") {
-    const copy=model.cloneNode(true); copy.removeAttribute("id"); copy.value=model.value;
-    copy.onchange=()=>setModel(copy.value);
-    const label=document.createElement("label"); label.append("Preview model ",copy); options.append(label);
+    renderProviderSettings(options);
   } else if (name === "Logs") {
     for (const text of activity) { const row=document.createElement("p"); row.textContent=text; options.append(row); }
   } else options.textContent=descriptions[name];
@@ -131,6 +130,7 @@ byId("dismiss").onclick=()=>byId("overlay").close();
 setModel(model.value); setState("Idle"); setInterval(updateClock,1000);
 new QWebChannel(qt.webChannelTransport, channel => {
   shell=channel.objects.shell;
+  connectProviders(channel.objects.providers);
   function motion(value) {
     reduced=value; setState(states.value);
     if (byId("reduce")) byId("reduce").checked=value;

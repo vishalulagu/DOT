@@ -5,27 +5,27 @@
 <title>DOT · Operations console</title><link rel="stylesheet" href="shell.css">
 <script defer src="qrc:///qtwebchannel/qwebchannel.js"></script>
 <script defer src="vendor/three.min.js"></script><script defer src="land.js"></script>
-<script defer src="globe-gpu.js"></script><script defer src="globe.js"></script><script defer src="shell.js"></script></head>
+<script defer src="globe-gpu.js"></script><script defer src="globe.js"></script><script defer src="providers.js"></script><script defer src="shell.js"></script></head>
 <body>
 <header><div class="brand"><i></i><strong>DOT</strong></div><span class="product">Operations console</span>
 <div class="topright"><span class="online">Local preview</span><time id="clock"></time><button id="settings">Settings</button></div></header>
 <main><aside class="left">
-<section><h2><b>A</b>System telemetry</h2>
+<section><h2><b>A</b>System telemetry <small>Demo</small></h2>
 <div class="metric"><span>CPU load</span><strong id="cpu"></strong></div><canvas id="cpuChart" class="chart" aria-label="Simulated CPU load history"></canvas>
 <div class="metric"><span>Memory</span><strong>6.4 <small>/ 16 GB</small></strong></div><meter value="6.4" max="16">40%</meter>
 <div class="metric"><span>Disk</span><strong>214 <small>/ 512 GB</small></strong></div><meter value="214" max="512">42%</meter></section>
 <section><h2><b>B</b>Network</h2><div class="metric"><span>Downlink</span><strong id="network"></strong></div>
 <canvas id="netChart" class="chart" aria-label="Simulated network activity"></canvas></section>
-<section><h2><b>C</b>Active model</h2><p id="activeModel"></p><small>Local simulation</small></section>
+<section><h2><b>C</b>Active model</h2><p id="activeModel"></p><small id="modeHint">Local simulation</small></section>
 </aside>
 <article id="earth"><div class="stageTitle"><span>EARTH TELEMETRY</span><small>ORTHOGRAPHIC</small></div>
 <canvas id="globe" aria-label="Rotating dotted globe with simulated signal activity"></canvas>
 <div class="stageFoot"><label for="state">Assistant state</label><select id="state"><option>Idle</option><option>Listening</option><option>Thinking</option><option>Speaking</option></select></div></article>
-<aside class="right"><section class="chat"><h2><b>D</b>Conversation</h2><div id="transcript" role="log" aria-live="off"><p><em>DOT</em>Console ready. Type a command to preview a reply.</p></div><span class="sr" role="status" id="notice"></span></section>
+<aside class="right"><section class="chat"><h2><b>D</b>Conversation</h2><div id="transcript" role="log" aria-live="off"><p><em>DOT</em>Console ready. Select a configured model or try the local preview.</p></div><span class="sr" role="status" id="notice"></span></section>
 <section><h2><b>E</b>Tool activity</h2><ul id="activity"><li>Preview initialized</li></ul><canvas id="eventsChart" class="chart" aria-label="Preview activity count over the last minute"></canvas></section>
 <section><h2><b>F</b>Timers</h2><div class="metric"><span>Preview timer</span><output id="timer">05:00</output></div><button id="timerToggle">Start timer</button></section>
 </aside></main>
 <footer><form id="command"><label for="input">Command</label><span class="prompt">›</span><input maxlength="1000" autocomplete="off" id="input" placeholder="Type a command…" required><button>Send ↵</button></form>
-<div class="controls"><button id="mic" aria-pressed="false">Mic off</button><canvas id="wave" aria-label="Simulated mic waveform"></canvas><label class="sr" for="model">Preview model</label><select id="model"><option>Preview / Standard</option><option>Preview / Compact</option></select><button id="stop">■ STOP</button></div></footer>
+<div class="controls"><button id="mic" aria-pressed="false">Mic off</button><canvas id="wave" aria-label="Simulated mic waveform"></canvas><label class="sr" for="model">Preview model</label><select id="model"><option value="">Local preview</option></select><button id="stop">■ STOP</button></div></footer>
 <dialog id="overlay"><div class="dialogTop"><h1>Settings</h1><button id="dismiss" aria-label="Close settings">Close ×</button></div><nav aria-label="Settings sections" id="tabs"></nav><section id="options"></section></dialog>
 </body></html>

@@ -6,7 +6,7 @@ Use this file alongside [plan.md](plan.md). Start with Phase 1. Mark a task `[x]
 
 - [x] Phase 1 · Scaffold
 - [x] Phase 2 · HUD
-- [ ] Phase 3 · Providers
+- [x] Phase 3 · Providers
 - [ ] Phase 4 · Agent, tools and safety
 - [ ] Phase 5 · Voice
 - [ ] Phase 6 · Polish and delivery
@@ -39,15 +39,15 @@ Use this file alongside [plan.md](plan.md). Start with Phase 1. Mark a task `[x]
 
 ## Phase 3 · Providers and text chat
 
-- [ ] Define `LLMProvider.list_models()`, `chat_stream(messages, tools, **opts)` and `test_connection()`. Normalize streaming text, fragmented tool calls, errors and completion events. Test each native response format with fixtures.
-- [ ] Implement OpenAI, Gemini and Anthropic native adapters. Configure the compatible adapter for NVIDIA NIM (`https://integrate.api.nvidia.com/v1`), OpenRouter (`https://openrouter.ai/api/v1`) and Groq (`https://api.groq.com/openai/v1`).
-- [ ] Support multiple named custom providers with base URL, optional headers, key and manual model names. Implement model discovery, small fallback suggestions and manual entry even if discovery fails.
-- [ ] Wire provider enablement, masked key replacement, default model, temperature, max tokens, connection test and active provider/model to persistent settings and the HUD switcher.
-- [ ] Stream text to the transcript. Implement cancellation, timeouts, bounded retries/backoff and optional ordered fallback for rate limits/network failure. Surface the responding provider and prevent duplicate output or tool execution on recovery.
-- [ ] **Acceptance.** Test a real connection and stream a real reply. Check invalid credentials, unavailable model, timeout, rate limit, fallback and mid-stream STOP with repeatable fixtures. Record which provider was verified live.
-- [ ] Complete phase closeout.
+- [x] Define `LLMProvider.list_models()`, `chat_stream(messages, tools, **opts)` and `test_connection()`. Normalize streaming text, fragmented tool calls, errors and completion events. Test each native response format with fixtures.
+- [x] Implement OpenAI, Gemini and Anthropic native adapters. Configure the compatible adapter for NVIDIA NIM (`https://integrate.api.nvidia.com/v1`), OpenRouter (`https://openrouter.ai/api/v1`) and Groq (`https://api.groq.com/openai/v1`).
+- [x] Support multiple named custom providers with base URL, optional headers, key and manual model names. Implement model discovery, small fallback suggestions and manual entry even if discovery fails.
+- [x] Wire provider enablement, masked key replacement, default model, temperature, max tokens, connection test and active provider/model to persistent settings and the HUD switcher.
+- [x] Stream text to the transcript. Implement cancellation, timeouts, bounded retries/backoff and optional ordered fallback for rate limits/network failure. Surface the responding provider and prevent duplicate output or tool execution on recovery.
+- [x] **Acceptance.** Test a real connection and stream a real reply. Check invalid credentials, unavailable model, timeout, rate limit, fallback and mid-stream STOP with repeatable fixtures. Record which provider was verified live.
+- [x] Complete phase closeout.
 
-**Record** — Pending. Results / evidence / issue or next action / commit: —
+**Record** — Live Windows HUD test with a temporary authenticated llama.cpp OpenAI-compatible server and TinyStories 15M. Created and activated a custom profile, observed HTTP 401, saved a disposable vault key, fetched the real model list, verified the connection and streamed a real reply. Confirmed the key was absent from settings and removed the test credential. Cloud presets were exercised through protocol fixtures; external cloud accounts were not tested. Eight tests passed, covering the foundation, three native stream formats, fragmented tool calls, recovery and cancellation. Ruff, mypy and both launch checks passed. Git tag `phase-3-providers`. Awaiting review before Phase 4.
 
 ## Phase 4 · Agent, tools and safety
 

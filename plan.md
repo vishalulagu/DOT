@@ -1,6 +1,6 @@
 # DOT implementation plan
 
-Build a Windows 10/11 desktop assistant that accepts typed and spoken commands, streams replies in the user's language, and acts on the user's own computer through permission-checked tools. A single native window hosts the HUD, settings, approvals and emergency stop. The companion [to-do.md](to-do.md) tracks implementation and verification. Phases 1 and 2 are complete. Phases 3 through 6 are pending.
+Build a Windows 10/11 desktop assistant that accepts typed and spoken commands, streams replies in the user's language, and acts on the user's own computer through permission-checked tools. A single native window hosts the HUD, settings, approvals and emergency stop. The companion [to-do.md](to-do.md) tracks implementation and verification. Phases 1 through 3 are complete. Phases 4 through 6 are pending.
 
 ## Architecture and decisions
 

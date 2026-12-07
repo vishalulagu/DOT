@@ -64,6 +64,7 @@ def main() -> int:
     try:
         with loop:
             loop.run_forever()
+            loop.run_until_complete(window.providers.shutdown())
     finally:
         asyncio.set_event_loop(None)
         logger.info("shutdown")

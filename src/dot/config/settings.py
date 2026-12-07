@@ -2,12 +2,17 @@ import os
 import tempfile
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from dot.providers.profiles import Profile, defaults
 
 
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     reduce_motion: bool = False
+    providers: list[Profile] = Field(default_factory=defaults, max_length=64)
+    active: str = ""
+    fallback: bool = False
 
 
 class InvalidSettings(ValueError):

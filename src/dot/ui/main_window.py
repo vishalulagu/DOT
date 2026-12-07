@@ -22,7 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from dot.config.settings import Settings, save
+from dot.config.settings import Settings
+from dot.ui.provider_bridge import ProviderBridge
 
 WEB = Path(__file__).parent / "web"
 ASSETS = frozenset(
@@ -31,6 +32,7 @@ ASSETS = frozenset(
         "index.html",
         "shell.css",
         "shell.js",
+        "providers.js",
         "globe.js",
         "globe-gpu.js",
         "land.js",
@@ -126,6 +128,8 @@ class MainWindow(QMainWindow):
         self.channel = QWebChannel(self.page)
         self.bridge = Bridge(settings.reduce_motion, self.channel)
         self.bridge.preferenceRequested.connect(self.save_motion)
+        self.providers = ProviderBridge(path, settings, self.channel)
+        self.channel.registerObject("providers", self.providers)
         self.channel.registerObject("shell", self.bridge)
         self.page.setWebChannel(self.channel)
 
@@ -134,7 +138,7 @@ class MainWindow(QMainWindow):
 
     def save_motion(self, checked: bool) -> None:
         try:
-            save(self.path, Settings(reduce_motion=checked))
+            self.providers.persist(reduce_motion=checked)
         except OSError:
             self.bridge.reducedChanged.emit(self.bridge.motion_reduced)
             QMessageBox.warning(self, "DOT", "Could not save your preference.")
