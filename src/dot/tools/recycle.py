@@ -1,4 +1,14 @@
+import site
 import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+VENV_SITE = ROOT / ".venv" / "Lib" / "site-packages"
+if sys.prefix == sys.base_prefix and VENV_SITE.is_dir():
+    site.addsitedir(str(VENV_SITE))
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
 
 from send2trash import send2trash  # type: ignore[import-untyped]
 

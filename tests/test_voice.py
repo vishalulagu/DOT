@@ -111,6 +111,7 @@ async def test_tts_priority_and_network_gate(monkeypatch: pytest.MonkeyPatch) ->
         assert engine == "piper" and rate == 22050 and len(samples) == 240
 
     monkeypatch.setattr(tts, "list_piper_voices", list)
+    monkeypatch.setattr(tts, "read_elevenlabs_key", lambda: None)
     with pytest.raises(tts.TtsUnavailable, match="network service"):
         await tts.synthesize("Hello", VoiceSettings(tts_engine="edge", network_tts=False))
 

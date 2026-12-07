@@ -231,12 +231,15 @@ async def recycle(path: Path) -> None:
     # The Windows shell operation runs outside the GUI thread. Arguments are never shell code.
     worker = QProcess()
     info = path.stat()
+    target = (
+        ["-I", str(Path(__file__).with_name("recycle.py"))]
+        if sys.prefix == sys.base_prefix
+        else ["-I", "-m", "dot.tools.recycle"]
+    )
     worker.start(
         sys.executable,
         [
-            "-I",
-            "-m",
-            "dot.tools.recycle",
+            *target,
             str(path),
             str(info.st_ino),
             str(info.st_mtime_ns),
