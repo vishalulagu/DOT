@@ -267,6 +267,9 @@ def evaluate_policy(
             levels.append(Risk.CONFIRM)
         return max(levels, key=list(Risk).index), ""
 
+    if name == "send_email":
+        return Risk.CONFIRM, "External email delivery always requires explicit confirmation."
+
     if permissions.mode == AccessMode.FULL:
         # Critical system folders are strictly read-only automatically; any write/modify/delete
         # targeting them ALWAYS forces CONFIRM in code regardless of direct flag or overrides.

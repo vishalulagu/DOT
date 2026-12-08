@@ -49,6 +49,10 @@ const _DASH_ICONS = {
     ["path", { d: "M8.5 19.5h7M12 16.5v3", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round" }],
     ["circle", { cx: "12", cy: "10.5", r: "2.3", fill: "currentColor", class: "opPulse" }],
   ],
+  mail: [
+    ["rect", { x: "3", y: "5.5", width: "18", height: "13", rx: "2", fill: "none", stroke: "currentColor", "stroke-width": "1.5" }],
+    ["path", { d: "M4 7l8 6 8-6", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linejoin": "round" }],
+  ],
 };
 
 const _PHASE_BADGES = {

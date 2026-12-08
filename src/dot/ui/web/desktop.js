@@ -144,9 +144,15 @@ function connectDesktop(bridge) {
     if(kind==="result" || kind==="reminder"){
       appendMessage(kind==="result"?"DOT · Desktop":"Reminder",text);
     }
-    if(kind==="idle"&&states.value!=="Speaking")setState("Idle");
-    if(kind==="stop"){cancelStream();cancelLive(true);setState("Idle");record(text);}
+    if(kind==="idle"&&states.value!=="Speaking")setState(typeof voiceState!=="undefined"&&voiceState.listening?"Listening":"Idle");
+    if(kind==="stop"){cancelStream();cancelLive(true);setState(typeof voiceState!=="undefined"&&voiceState.listening?"Listening":"Idle");record(text);}
   });
+  if(bridge.emailFeedback){
+    bridge.emailFeedback.connect((ok,msg)=>{
+      if(byId("emailStatus"))byId("emailStatus").textContent=msg;
+      record(msg);
+    });
+  }
 }
 function desktopSettings(name,root) {
   desktop.configuration(raw=>{
@@ -226,5 +232,133 @@ function desktopSettings(name,root) {
       bridgeSave({mode:modeSel.value,ask:ask.checked,roots:roots.value.split("\n").map(s=>s.trim()).filter(Boolean),overrides});
     };
     function bridgeSave(policy){desktop.configure(JSON.stringify(policy),message=>{if(byId("policyStatus"))byId("policyStatus").textContent=message;});}
+  });
+}
+function renderEmailSettings(root, statusMsg = "") {
+  desktop.emailState(raw => {
+    if (tab !== "Email" || !root.isConnected) return;
+    const data = JSON.parse(raw);
+    const cfg = data.settings || {};
+    const presets = data.presets || {};
+    root.replaceChildren();
+    const form = document.createElement("form");
+    form.className = "providerForm";
+    root.append(form);
+
+    let group = settingsGroup(form, "Account & App Password");
+    function addField(caption, el) {
+      const wrap = document.createElement("label");
+      wrap.append(caption, el);
+      group.append(wrap);
+      return el;
+    }
+
+    const presetSel = document.createElement("select");
+    for (const [key, info] of Object.entries(presets)) {
+      presetSel.add(new Option(info.label || key, key));
+    }
+    presetSel.value = cfg.preset || "gmail";
+    addField("Email provider", presetSel);
+
+    const senderEmail = document.createElement("input");
+    senderEmail.type = "email";
+    senderEmail.autocomplete = "off";
+    senderEmail.placeholder = "you@gmail.com";
+    senderEmail.value = cfg.sender_email || "";
+    addField("Sender email", senderEmail);
+
+    const senderName = document.createElement("input");
+    senderName.type = "text";
+    senderName.autocomplete = "off";
+    senderName.placeholder = "Optional display name";
+    senderName.value = cfg.sender_name || "";
+    addField("Sender name", senderName);
+
+    const appPass = document.createElement("input");
+    appPass.type = "password";
+    appPass.autocomplete = "off";
+    appPass.placeholder = data.configured
+      ? "Saved in Windows Vault · blank keeps password"
+      : "16-char Gmail App Password or SMTP password";
+    addField(data.configured ? "App Password (saved)" : "App Password", appPass);
+
+    group = settingsGroup(form, "SMTP server");
+    const smtpHost = document.createElement("input");
+    smtpHost.type = "text";
+    smtpHost.autocomplete = "off";
+    smtpHost.value = cfg.smtp_host || "smtp.gmail.com";
+    addField("SMTP host", smtpHost);
+
+    const smtpPort = document.createElement("input");
+    smtpPort.type = "number";
+    smtpPort.min = "1";
+    smtpPort.max = "65535";
+    smtpPort.value = String(cfg.smtp_port || 587);
+    addField("SMTP port", smtpPort);
+
+    const secSel = document.createElement("select");
+    secSel.add(new Option("STARTTLS (587)", "starttls"));
+    secSel.add(new Option("SSL / TLS (465)", "ssl"));
+    secSel.value = cfg.security || "starttls";
+    addField("Encryption", secSel);
+
+    presetSel.onchange = () => {
+      const p = presets[presetSel.value];
+      if (!p) return;
+      if (p.host) smtpHost.value = p.host;
+      if (p.port) smtpPort.value = String(p.port);
+      if (p.security) secSel.value = p.security;
+    };
+
+    const actions = document.createElement("div");
+    actions.className = "providerActions";
+    form.append(actions);
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.textContent = "Save email settings";
+
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.textContent = "Send test email";
+    testBtn.onclick = () => {
+      if (byId("emailStatus")) byId("emailStatus").textContent = "Sending test email…";
+      desktop.testEmail();
+    };
+
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.textContent = "Clear password";
+    clearBtn.disabled = !data.configured;
+    clearBtn.onclick = () => desktop.clearEmailPassword(msg => {
+      renderEmailSettings(root, msg);
+    });
+
+    actions.append(saveBtn, testBtn, clearBtn);
+
+    const note = document.createElement("p");
+    note.textContent =
+      "Stored securely in Windows Credential Manager (never in settings.json). For Gmail, turn on 2-Step Verification and generate an App Password. DOT always asks approval before sending an email.";
+    const status = document.createElement("p");
+    status.id = "emailStatus";
+    status.setAttribute("role", "status");
+    if (statusMsg) status.textContent = statusMsg;
+    root.append(note, status);
+
+    form.onsubmit = e => {
+      e.preventDefault();
+      const updated = {
+        preset: presetSel.value,
+        smtp_host: smtpHost.value.trim(),
+        smtp_port: Number(smtpPort.value) || 587,
+        security: secSel.value,
+        sender_email: senderEmail.value.trim(),
+        sender_name: senderName.value.trim(),
+      };
+      desktop.configureEmail(JSON.stringify(updated), appPass.value, msg => {
+        appPass.value = "";
+        renderEmailSettings(root, msg);
+      });
+    };
   });
 }

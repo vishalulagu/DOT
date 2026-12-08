@@ -44,11 +44,25 @@ class MemorySettings(BaseModel):
     auto_reflect: bool = False
 
 
+class EmailSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    preset: str = Field(
+        default="gmail",
+        pattern=r"^(gmail|outlook|yahoo|zoho|custom)$",
+    )
+    smtp_host: str = Field(default="smtp.gmail.com", max_length=256)
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    security: str = Field(default="starttls", pattern=r"^(starttls|ssl)$")
+    sender_email: str = Field(default="", max_length=256)
+    sender_name: str = Field(default="", max_length=128)
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     permissions: Permissions = Field(default_factory=Permissions)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
+    email: EmailSettings = Field(default_factory=EmailSettings)
     reduce_motion: bool = False
     accent: str = Field(default="amber", pattern=r"^(amber|teal|ice)$")
     intensity: float = Field(default=1.0, ge=0.5, le=2.0)

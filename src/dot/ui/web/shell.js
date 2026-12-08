@@ -50,7 +50,7 @@ function updateClock() {
 function setState(value) {
   if (value !== "Speaking" && value !== "Listening" && globe.setAmplitude) globe.setAmplitude(null);
   states.value=value; globe.update(value,reduced,gain);
-  if (byId("mic") && (!voice || !voiceState.listening)) {
+  if (byId("mic") && !voice) {
     const listening = value === "Listening";
     if (byId("micText")) byId("micText").textContent = listening ? "Mic ON" : "Mic OFF";
     else byId("mic").textContent = listening ? "Mic ON" : "Mic OFF";
@@ -227,7 +227,7 @@ if (byId("toolsToggle")) {
 byId("stop").onclick=()=>{desktop.stop();};
 model.onchange=()=>{const option=model.selectedOptions[0]; providers.activate(option.dataset.provider || "",option.text);};
 byId("timerToggle").onclick=()=>{byId("input").value='/tool remind {"seconds":300,"text":"Timer finished"}';byId("input").focus();};
-const tabs = ["Providers","Voice","Permissions","Skills","Memory","Appearance","General","Logs"];
+const tabs = ["Providers","Voice","Email","Permissions","Skills","Memory","Appearance","General","Logs"];
 function settingsGroup(parent, title) {
   const group = document.createElement("fieldset");
   group.className = "settingsGroup";
@@ -328,6 +328,8 @@ function showTab(name) {
     renderProviderSettings(options);
   } else if (name === "Voice") {
     renderVoiceSettings(options);
+  } else if (name === "Email") {
+    renderEmailSettings(options);
   } else if (name === "Skills") {
     renderSkillsSettings(options);
   } else if (name === "Memory") {

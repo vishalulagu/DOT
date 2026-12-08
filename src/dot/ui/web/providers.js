@@ -114,7 +114,7 @@ function connectProviders(bridge) {
         flushSpeechBuffer(true);
         voice.endSpeechStream();
       } else {
-        setState("Idle");
+        setState(typeof voiceState !== "undefined" && voiceState.listening ? "Listening" : "Idle");
         if (spoken && typeof voice !== "undefined" && voice) voice.speak(spoken);
       }
       turn=""; replyBuffer=""; speechBuf=""; speechStreaming=false; speechStarted=false;

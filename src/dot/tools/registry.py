@@ -12,6 +12,7 @@ from PySide6.QtCore import QBuffer, QIODevice, QProcess, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication
 
+from dot.config.settings import EmailSettings
 from dot.core.memory import MemoryManager
 from dot.platform import desktop, gui
 from dot.security.audit import Journal
@@ -21,6 +22,11 @@ from dot.security.permissions import (
     Risk,
     scoped,
     validate_shell_command,
+)
+from dot.tools.email_sender import (
+    parse_recipients,
+    send_smtp_email,
+    validate_header_text,
 )
 from dot.tools.web import fetch, public_url, search_web
 
@@ -289,6 +295,15 @@ TOOLS = {
             action="type|press",
             value="text",
         ),
+        tool(
+            "send_email",
+            "Send an email via the user's configured SMTP / App Password account. Pass attachment='none' when no file is attached.",
+            Risk.CONFIRM,
+            to="text",
+            subject="text",
+            body="text",
+            attachment="text",
+        ),
     ]
 }
 
@@ -306,6 +321,7 @@ class Context:
     check_current: Callable[[], None] | None = None
     memory: MemoryManager | None = None
     computer_use: bool = False
+    email: EmailSettings | None = None
 
 
 def validated(name: str, args: dict[str, Any], ctx: Context) -> dict[str, Any]:
@@ -360,6 +376,19 @@ def validated(name: str, args: dict[str, Any], ctx: Context) -> dict[str, Any]:
         gui.model_to_physical(args["end_x"], args["end_y"])
     if name == "keyboard_control" and args["action"] == "press":
         gui.parse_key_combo(args["value"])
+    if name == "send_email":
+        resolved["to"] = ", ".join(parse_recipients(args["to"]))
+        resolved["subject"] = validate_header_text(args["subject"], "subject")
+        if "\0" in args["body"] or not args["body"].strip():
+            raise Blocked("Email body cannot be empty.")
+        raw_att = args["attachment"].strip()
+        if raw_att.casefold() in {"none", "null", "na", "n/a", "-"}:
+            resolved["attachment"] = "none"
+        else:
+            att_path = scoped(raw_att, ctx.permissions)
+            if not att_path.is_file():
+                raise Blocked("Attachment file does not exist.")
+            resolved["attachment"] = str(att_path)
     return resolved
 
 
@@ -599,6 +628,12 @@ async def execute(name: str, a: dict[str, Any], ctx: Context) -> str:
     elif name == "keyboard_control":
         return await asyncio.to_thread(
             gui.perform_keyboard, a["action"], a["value"], dot_hwnd=ctx.hwnd
+        )
+    elif name == "send_email":
+        cfg = ctx.email or EmailSettings()
+        att = None if a["attachment"] == "none" else Path(a["attachment"])
+        return await send_smtp_email(
+            cfg, a["to"], a["subject"], a["body"], attachment_path=att
         )
     else:
         raise Blocked("Unsupported action.")

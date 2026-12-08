@@ -10,6 +10,8 @@ import httpx
 import psutil
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
+from dot.config.secrets import CredentialUnavailable
+from dot.config.settings import EmailSettings
 from dot.core.narration import progress_line
 from dot.platform.desktop import ShellCommandError, guard_paths, telemetry
 from dot.providers.client import ProviderError
@@ -20,6 +22,12 @@ from dot.security.permissions import (
     Risk,
     checked_root,
     evaluate_policy,
+)
+from dot.tools.email_sender import (
+    SMTP_PRESETS,
+    has_smtp_password,
+    save_smtp_password,
+    send_smtp_email,
 )
 from dot.tools.registry import TOOLS, Context, validated
 from dot.ui.provider_bridge import ProviderBridge
@@ -32,6 +40,7 @@ class DesktopBridge(QObject):
     snapshot = Signal(str)
     policyChanged = Signal(str)
     appControlRequested = Signal(str)
+    emailFeedback = Signal(bool, str)
 
     def __init__(self, providers: ProviderBridge, hwnd: int) -> None:
         super().__init__(providers)
@@ -56,6 +65,7 @@ class DesktopBridge(QObject):
             self.appControlRequested.emit,
             memory=self.providers.memory,
             computer_use=self.providers.settings.computer_use,
+            email=self.providers.settings.email,
         )
 
     @Slot(result=str)
@@ -111,6 +121,54 @@ class DesktopBridge(QObject):
             return msg
         except (OSError, ValueError):
             return "Could not update GUI Computer Use setting."
+
+    @Slot(result=str)
+    def emailState(self) -> str:
+        return json.dumps(
+            {
+                "settings": self.providers.settings.email.model_dump(),
+                "configured": has_smtp_password(),
+                "presets": SMTP_PRESETS,
+            }
+        )
+
+    @Slot(str, str, result=str)
+    def configureEmail(self, raw: str, password: str) -> str:
+        try:
+            updated = EmailSettings.model_validate_json(raw)
+            if password.strip():
+                save_smtp_password(password)
+            self.providers.persist(email=updated)
+            return "Email settings saved."
+        except CredentialUnavailable as exc:
+            return str(exc)
+        except (ValueError, OSError) as exc:
+            return f"Invalid email settings: {exc}"
+
+    @Slot(result=str)
+    def clearEmailPassword(self) -> str:
+        try:
+            save_smtp_password("")
+            return "Saved App Password removed."
+        except (CredentialUnavailable, OSError):
+            return "Could not remove saved App Password."
+
+    @Slot()
+    def testEmail(self) -> None:
+        self.providers.launch(self._run_test_email())
+
+    async def _run_test_email(self) -> None:
+        cfg = self.providers.settings.email
+        try:
+            result = await send_smtp_email(
+                cfg,
+                cfg.sender_email,
+                "DOT SMTP Verification",
+                "Your DOT Desktop Assistant SMTP email setup is working.",
+            )
+            self.emailFeedback.emit(True, result)
+        except Blocked as exc:
+            self.emailFeedback.emit(False, str(exc))
 
     @Slot()
     def tick(self) -> None:
@@ -222,6 +280,8 @@ class DesktopBridge(QObject):
             return "gui", "keyboard"
         if name in {"web_search", "fetch_page", "open_url"}:
             return "web", "web"
+        if name == "send_email":
+            return "tool", "mail"
         if name in {
             "list_files",
             "read_file",
@@ -268,7 +328,12 @@ class DesktopBridge(QObject):
                 "calculator",
             }:
                 minimum = Risk.CONFIRM
-            paths = [Path(v) for k, v in values.items() if k in {"path", "destination"}]
+            paths = [
+                Path(v)
+                for k, v in values.items()
+                if k in {"path", "destination", "attachment"}
+                and not (k == "attachment" and v == "none")
+            ]
             risk, reason = evaluate_policy(
                 ctx.permissions, name, minimum, direct, paths
             )
@@ -277,7 +342,9 @@ class DesktopBridge(QObject):
             snapshot = {
                 k: Path(v).stat()
                 for k, v in values.items()
-                if k in {"path", "destination"} and Path(v).exists()
+                if k in {"path", "destination", "attachment"}
+                and not (k == "attachment" and v == "none")
+                and Path(v).exists()
             }
             if risk == Risk.CONFIRM:
                 self.providers.emit_stage(

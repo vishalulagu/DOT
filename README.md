@@ -27,7 +27,9 @@ DOT is a privacy-first Windows 10/11 desktop assistant with a native PySide6 + H
   - Local `faster-whisper` + Silero VAD speech recognition, continuous mic toggle, Hold-to-Talk button, global Push-to-Talk (`Ctrl+Alt+Space`), and optional `Hey DOT` wake word.
   - Multi-engine TTS: local Piper `.onnx` models, optional ElevenLabs streaming, optional Edge TTS (including Tamil neural voices), and offline Windows SAPI (`pyttsx3`) with instant barge-in interruption.
 - **Permission Guardrails & Emergency STOP:**
-  - Three access modes (`Scoped`, `Ask`, `Full Access`), per-tool `SAFE` / `CONFIRM` / `BLOCKED` overrides, immutable call approvals, Recycle Bin deletion, SSRF-guarded web requests, redacted audit logs, and global **Emergency STOP** (`Ctrl+Alt+Esc`).
+  - Three access modes (`Scoped`, `Ask`, `Full Access`), per-tool `SAFE` / `CONFIRM` / `BLOCKED` overrides, immutable call approvals (with `send_email` always requiring explicit confirmation), Recycle Bin deletion, SSRF-guarded web requests, redacted audit logs, and global **Emergency STOP** (`Ctrl+Alt+Esc`).
+- **SMTP Email Sending (`send_email`):**
+  - Built-in Gmail / Outlook / Yahoo / Zoho / custom SMTP + App Password support under **Settings → Email**, with passwords stored in **Windows Credential Manager**, header-injection validation, optional file attachments (up to 25 MB), and mandatory user confirmation before sending.
 
 ---
 
@@ -108,7 +110,7 @@ Open **Settings → Providers** inside DOT:
 Manage everything from **Settings → Skills** and **Settings → Memory**:
 
 - **Skills (`SKILL.md`):**
-  - Workspace starter skills live in [skills/README.md](skills/README.md) (`daily-briefing`, `windows-diagnostics`, `tanglish-voice`).
+  - Workspace starter skills live in [skills/README.md](skills/README.md) (`daily-briefing`, `self-builder`, `tanglish-voice`, `windows-diagnostics`).
   - User-created skills live in `%LOCALAPPDATA%\DOT\skills\<skill-name>\SKILL.md` (customizable folder path in **Settings → Skills**).
   - Invoke a skill explicitly with `/skill <name>` or let trigger phrases match automatically.
 - **Instructions Memory:** Persistent rules (`global`, `chat`, `tools` scopes) injected into every turn.

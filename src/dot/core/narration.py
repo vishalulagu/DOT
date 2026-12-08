@@ -169,6 +169,11 @@ _PROGRESS = {
         "Keyboard type panren.",
         "விசைப்பலகை உள்ளீட்டை அனுப்புகிறேன்.",
     ),
+    "send_email": (
+        "Sending the email.",
+        "Email anuppuren.",
+        "மின்னஞ்சல் அனுப்புகிறேன்.",
+    ),
 }
 
 

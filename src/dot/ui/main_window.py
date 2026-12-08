@@ -360,7 +360,7 @@ class MainWindow(QMainWindow):
             self.voice.finish_narration()
         elif kind == "stop":
             self.quit_timer.stop()
-            self.voice.stopAll()
+            self.voice.stopAll(keep_mic=True)
 
     def handle_app_control(self, action: str) -> None:
         if action == "quit":

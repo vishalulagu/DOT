@@ -51,6 +51,18 @@ def list_devices() -> DeviceList:
     return DeviceList(inputs, outputs)
 
 
+def default_device_name(kind: Literal["input", "output"]) -> str:
+    """Return the system default input or output device name, if known."""
+    slot = 0 if kind == "input" else 1
+    try:
+        idx = int(sd.default.device[slot])
+        if idx >= 0:
+            return str(sd.query_devices(idx).get("name", "")).strip()
+    except (sd.PortAudioError, OSError, ValueError, TypeError, IndexError):
+        pass
+    return ""
+
+
 def resolve_device(name: str, kind: Literal["input", "output"]) -> int | None:
     """Resolve a configured device name to a sounddevice index or None for default."""
     if not name:
@@ -349,6 +361,7 @@ class StreamingAudioPlayer:
         self._stream: Any | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._latest_amp = 0.0
+        self._has_pushed = False
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -410,11 +423,17 @@ class StreamingAudioPlayer:
         if len(mono) == 0 or self.cancel.is_set():
             return
         with self._lock:
-            self._chunks.append((mono, on_started))
+            if not self._has_pushed:
+                self._has_pushed = True
+                lead = np.zeros(int(self.sample_rate * 0.04), dtype=np.float32)
+                self._chunks.append((lead, on_started))
+                self._chunks.append((mono, None))
+            else:
+                self._chunks.append((mono, on_started))
 
     def finish(self) -> None:
         with self._lock:
-            self._chunks.append((np.zeros(int(self.sample_rate * 0.08), dtype=np.float32), None))
+            self._chunks.append((np.zeros(int(self.sample_rate * 0.22), dtype=np.float32), None))
             self._ended = True
 
     async def wait_finished(self) -> bool:
