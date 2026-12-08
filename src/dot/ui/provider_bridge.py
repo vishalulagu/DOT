@@ -14,8 +14,7 @@ from PySide6.QtGui import QDesktopServices
 from dot.config.secrets import CredentialUnavailable
 from dot.config.settings import Settings, save
 from dot.core.memory import MemoryManager
-from dot.core.tool_agent import Perform, TurnContext
-from dot.core.workflow import TURN_GRAPH
+from dot.core.workflow import TURN_GRAPH, Perform, TurnContext
 from dot.providers.chatgpt_auth import ChatGPTAuthStore
 from dot.providers.client import Message, ProviderError
 from dot.providers.profiles import Profile, defaults

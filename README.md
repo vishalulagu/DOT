@@ -45,7 +45,7 @@ DOT is a privacy-first Windows 10/11 desktop assistant with a native PySide6 + H
 
 1. **Clone or download the repository:**
    ```powershell
-   git clone <your-repo-url>
+   git clone https://github.com/vishalulagu/DOT.git
    cd DOT
    ```
 
@@ -61,7 +61,7 @@ DOT is a privacy-first Windows 10/11 desktop assistant with a native PySide6 + H
 ### Option 2: Manual Setup with `uv`
 
 ```powershell
-git clone <your-repo-url>
+git clone https://github.com/vishalulagu/DOT.git
 cd DOT
 uv sync
 uv run dot
@@ -182,7 +182,7 @@ uv build
 
 - `src/dot/ui/` — PySide6 frameless window, tray/hotkeys (`main_window.py`), QWebChannel bridges (`provider_bridge.py`, `desktop_bridge.py`, `voice_bridge.py`, `memory_bridge.py`), and sandboxed local HUD assets (`src/dot/ui/web/`).
 - `src/dot/providers/` — Native OpenAI, ChatGPT Auth (OAuth PKCE + Responses API), Gemini, Anthropic, and OpenAI-compatible streaming adapters (`client.py`, `chatgpt_auth.py`, `runtime.py`, `chain.py`, `profiles.py`).
-- `src/dot/core/` — LangGraph turn orchestration (`workflow.py`), multi-step ReAct tool loop (`tool_agent.py`, `agent.py`), skills & 3-layer memory (`skills.py`, `memory.py`), narration, and redacted logging.
+- `src/dot/core/` — Unified LangGraph turn & ReAct desktop/GUI orchestration (`workflow.py`), tool planner (`agent.py`), skills & 3-layer memory (`skills.py`, `memory.py`), narration, and redacted logging.
 - `src/dot/platform/` — Windows APIs, hotkeys, telemetry (`desktop.py`, `windows.py`), and Win32 `SendInput` GUI automation + screen capture (`gui.py`).
 - `src/dot/tools/` & `src/dot/security/` — Tool registry (`registry.py`), SSRF-safe web search/fetch (`web.py`), permission policy engine (`permissions.py`), and SQLite audit journal (`audit.py`).
 

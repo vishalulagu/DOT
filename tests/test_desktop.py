@@ -10,7 +10,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication
 
 from dot.config.settings import Settings
-from dot.core import tool_agent
+from dot.core import workflow
 from dot.core.agent import direct_call
 from dot.core.narration import progress_line
 from dot.platform.desktop import ShellCommandError
@@ -109,7 +109,7 @@ async def test_untrusted_file_never_enters_planner_or_final_request(
             ("Summary: the file asks to save a note.", []),
         ]
     )
-    monkeypatch.setattr(tool_agent, "propose", planner)
+    monkeypatch.setattr(workflow, "propose", planner)
     results = []
     desktop.activity.connect(
         lambda kind, text: results.append(text) if kind == "result" else None
@@ -136,7 +136,7 @@ async def test_trusted_system_info_observation_reaches_final_response(
             ("Your battery is at 79%.", []),
         ]
     )
-    monkeypatch.setattr(tool_agent, "propose", planner)
+    monkeypatch.setattr(workflow, "propose", planner)
     results: list[str] = []
     desktop.activity.connect(
         lambda kind, text: results.append(text) if kind == "result" else None
@@ -152,7 +152,7 @@ async def test_stop_cancels_running_tool_and_discards_queue(
     desktop: DesktopBridge, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        tool_agent,
+        workflow,
         "propose",
         AsyncMock(
             return_value=(
@@ -442,7 +442,7 @@ async def test_failed_command_stops_plan_and_records_failure(
     desktop.setAccessMode("full")
     desktop.approval.connect(lambda token, _: desktop.decide(token, True))
     monkeypatch.setattr(
-        tool_agent,
+        workflow,
         "propose",
         AsyncMock(
             side_effect=[
@@ -479,7 +479,7 @@ async def test_note_contents_stay_out_of_followup(
             ("You have one saved note.", []),
         ]
     )
-    monkeypatch.setattr(tool_agent, "propose", planner)
+    monkeypatch.setattr(workflow, "propose", planner)
     results: list[str] = []
     desktop.activity.connect(
         lambda kind, text: results.append(text) if kind == "result" else None
@@ -610,7 +610,7 @@ async def test_full_access_skips_launch_confirm_and_web_search_reaches_llm(
             ("Verified answer from search.", []),
         ]
     )
-    monkeypatch.setattr(tool_agent, "propose", search_planner)
+    monkeypatch.setattr(workflow, "propose", search_planner)
     results: list[str] = []
     desktop.activity.connect(
         lambda kind, msg: results.append(msg) if kind == "result" else None
@@ -634,7 +634,7 @@ async def test_full_access_skips_launch_confirm_and_web_search_reaches_llm(
             ),
         ]
     )
-    monkeypatch.setattr(tool_agent, "propose", shell_planner)
+    monkeypatch.setattr(workflow, "propose", shell_planner)
     await desktop.run_turn("check shell")
     assert results == ["Checked app."]
     assert "hidden_from_chat" not in str(results)
