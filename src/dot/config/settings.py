@@ -33,16 +33,29 @@ class VoiceSettings(BaseModel):
     realtime_voice: bool = True
 
 
+class MemorySettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    skills_enabled: bool = True
+    skills_dir: str = Field(default="", max_length=512)
+    instructions_enabled: bool = True
+    long_term_enabled: bool = True
+    self_improve_enabled: bool = True
+    auto_learn: bool = True
+    auto_reflect: bool = False
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     permissions: Permissions = Field(default_factory=Permissions)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
+    memory: MemorySettings = Field(default_factory=MemorySettings)
     reduce_motion: bool = False
     accent: str = Field(default="amber", pattern=r"^(amber|teal|ice)$")
     intensity: float = Field(default=1.0, ge=0.5, le=2.0)
     compact_mode: bool = False
     always_on_top: bool = False
     close_to_tray: bool = False
+    computer_use: bool = False
     stop_hotkey: str = Field(default="Ctrl+Alt+Esc", max_length=64)
     ptt_hotkey: str = Field(default="Ctrl+Alt+Space", max_length=64)
     providers: list[Profile] = Field(default_factory=defaults, max_length=64)

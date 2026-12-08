@@ -70,6 +70,11 @@ function connectProviders(bridge) {
     syncQuickSwitch();
     if (byId("overlay").open && tab==="Providers") showTab(tab);
   });
+  if (bridge.stageChanged) {
+    bridge.stageChanged.connect(raw => {
+      if (typeof updateDashboard === "function") updateDashboard(JSON.parse(raw));
+    });
+  }
   bridge.feedback.connect((id,kind,value)=>{
     if (kind==="models") {
       discovered.set(id,JSON.parse(value)); syncQuickSwitch();
@@ -139,10 +144,48 @@ function renderProviderSettings(root) {
   picker.onchange=()=>{editing=picker.value;showTab("Providers");};
   labelField("Provider",picker);
   const custom=current.id==="new" || current.id.startsWith("custom-");
+  const isChatGPTAuth=current.id==="chatgpt_auth";
   const name=custom?input("Name","text",current.name):null;
   const url=custom?input("Base URL","url",current.url):null;
-  const key=input("API key · blank keeps saved key","password","");
+  const key=isChatGPTAuth?null:input("API key · blank keeps saved key","password","");
   const headers=custom?input("Extra headers · JSON, stored in vault","password",""):null;
+  if (isChatGPTAuth) {
+    const auth=providerState.chatgptAuth || {status:"disconnected",name:"",email:"",sharing:false};
+    const authBox=document.createElement("div"); authBox.className="authBox wideField";
+    const authSummary=document.createElement("div"); authSummary.className="authSummary";
+    const authBadge=document.createElement("span"); authBadge.className="memoryBadge";
+    authBadge.textContent=auth.status==="connected"?"CONNECTED":auth.status==="reauth_required"?"SIGN-IN REQUIRED":"DISCONNECTED";
+    const authWho=document.createElement("strong");
+    authWho.textContent=auth.status==="connected"
+      ? ((auth.name||"ChatGPT Account")+(auth.email?` (${auth.email})`:""))
+      : "Sign in with your ChatGPT Plus / Pro account";
+    const authHint=document.createElement("small");
+    authHint.textContent=auth.status==="connected"
+      ? (auth.sharing ? "Using your ChatGPT plan limits directly via OAuth (Responses API)." : "Connected without plan token-sharing scope — click Reconnect to allow plan usage.")
+      : "Opens your browser on auth.openai.com (PKCE OAuth). Tokens are encrypted locally via Windows DPAPI.";
+    authSummary.append(authBadge, authWho);
+    const authBtns=document.createElement("div"); authBtns.className="providerActions";
+    const signInBtn=document.createElement("button"); signInBtn.type="button";
+    signInBtn.textContent=auth.status==="connected"?"Reconnect / Update permissions":"Sign in with ChatGPT";
+    signInBtn.onclick=()=>{status.textContent="Opening browser for ChatGPT sign-in…";providers.chatgptSignIn(auth.status==="connected");};
+    authBtns.append(signInBtn);
+    if (auth.status==="connected" || auth.status==="reauth_required") {
+      const limitsBtn=document.createElement("button"); limitsBtn.type="button";
+      limitsBtn.textContent="Manage limits";
+      limitsBtn.onclick=()=>providers.chatgptOpenSettings();
+      const signOutBtn=document.createElement("button"); signOutBtn.type="button";
+      signOutBtn.textContent="Disconnect";
+      signOutBtn.onclick=()=>providers.chatgptSignOut();
+      authBtns.append(limitsBtn, signOutBtn);
+    } else {
+      const cancelBtn=document.createElement("button"); cancelBtn.type="button";
+      cancelBtn.textContent="Cancel sign-in";
+      cancelBtn.onclick=()=>providers.chatgptCancelAuth();
+      authBtns.append(cancelBtn);
+    }
+    authBox.append(authSummary, authHint, authBtns);
+    group.append(authBox);
+  }
   group=settingsGroup(form,"Model settings");
   const modelName=input("Model name","text",current.model);
   const suggestions=document.createElement("datalist"); suggestions.id="availableModels";
@@ -175,7 +218,7 @@ function renderProviderSettings(root) {
     const profile={...current,name:name?name.value.trim():current.name,url:url?url.value.trim():current.url,
       model:modelName.value.trim(),models:more.value.split(",").map(s=>s.trim()).filter(Boolean),
       temperature:temperature.value===""?null:Number(temperature.value),max_tokens:Number(tokens.value),enabled:enabled.checked};
-    providers.configure(JSON.stringify(profile),key.value,headers?.value||"",active.checked,fallback.checked);
-    key.value="";if(headers)headers.value="";
+    providers.configure(JSON.stringify(profile),key?key.value:"",headers?.value||"",active.checked,fallback.checked);
+    if(key)key.value="";if(headers)headers.value="";
   };
 }

@@ -4,11 +4,13 @@ import asyncio
 import json
 import re
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QObject, Signal, Slot
 
+from dot.config.secrets import CredentialUnavailable
 from dot.config.settings import VoiceSettings
 from dot.ui.provider_bridge import ProviderBridge
 from dot.voice.audio import (
@@ -46,6 +48,16 @@ from dot.voice.tts import (
 )
 
 
+@dataclass
+class NarratedLine:
+    text: str
+    ready: asyncio.Future[None]
+
+    def playback_started(self) -> None:
+        if not self.ready.done():
+            self.ready.set_result(None)
+
+
 class VoiceBridge(QObject):
     updated = Signal(str)
     stateChanged = Signal(str)
@@ -63,12 +75,12 @@ class VoiceBridge(QObject):
         self.speak_cancel = asyncio.Event()
         self.capture: MicCapture | None = None
         self.ptt_active = False
-        self.ptt_chunks: list[np.ndarray] = []
         self.mic_stopping = False
         self.state = "Idle"
         self.echo_until = 0.0
         self.elevenlabs_voices: list[VoiceOption] = []
-        self.speak_queue: asyncio.Queue[str | None] | None = None
+        self.speak_queue: asyncio.Queue[str | NarratedLine | None] | None = None
+        self.narrating = False
 
     @property
     def voice_settings(self) -> VoiceSettings:
@@ -115,6 +127,7 @@ class VoiceBridge(QObject):
             ],
             "elevenlabsConfigured": has_elevenlabs_key(),
             "pttHotkey": self.ptt_hotkey,
+            "pttShortcut": self.providers.settings.ptt_hotkey,
             "wakeAvailable": wake_ok,
             "wakeNote": wake_note,
             "listening": self.mic_task is not None and not self.mic_task.done(),
@@ -141,6 +154,8 @@ class VoiceBridge(QObject):
             self.providers.persist(voice=updated)
             self.refresh()
             return "Voice settings saved."
+        except CredentialUnavailable as exc:
+            return str(exc)
         except (ValueError, OSError) as exc:
             return f"Invalid voice settings: {exc}"
 
@@ -151,7 +166,7 @@ class VoiceBridge(QObject):
             self.elevenlabs_voices = []
             self.refresh()
             return "ElevenLabs API key removed."
-        except OSError:
+        except (CredentialUnavailable, OSError):
             return "Could not remove ElevenLabs API key."
 
     @Slot()
@@ -226,7 +241,6 @@ class VoiceBridge(QObject):
         self.stopListening()
         self.bargeIn()
         self.ptt_active = True
-        self.ptt_chunks = []
         self.mic_task = self.providers.launch(self._ptt_loop())
         self.refresh()
 
@@ -235,8 +249,6 @@ class VoiceBridge(QObject):
         if not self.ptt_active:
             return
         self.ptt_active = False
-        if self.capture:
-            self.capture.close()
         self.refresh()
 
     @Slot()
@@ -250,6 +262,7 @@ class VoiceBridge(QObject):
     def bargeIn(self) -> None:
         """Immediately stop TTS playback when user speaks or types."""
         self.speak_cancel.set()
+        self.narrating = False
         if self.speak_queue is not None:
             try:
                 self.speak_queue.put_nowait(None)
@@ -291,6 +304,7 @@ class VoiceBridge(QObject):
     async def _ptt_loop(self) -> None:
         cap = MicCapture(self.voice_settings.input_device)
         self.capture = cap
+        chunks = []
         try:
             cap.start(asyncio.get_running_loop())
             self._emit_state("Listening")
@@ -300,10 +314,16 @@ class VoiceBridge(QObject):
                     chunk = await asyncio.wait_for(cap.read(), 0.1)
                 except TimeoutError:
                     continue
-                self.ptt_chunks.append(chunk)
+                chunks.append(chunk)
                 self.amplitudeChanged.emit(chunk_amplitude(chunk))
-                if len(self.ptt_chunks) >= 900:
+                if len(chunks) >= 900:
                     break
+            cap.close()
+            self.ptt_active = False
+            if chunks:
+                await self._process_utterance(np.concatenate(chunks))
+            else:
+                self._emit_state("Idle")
         except asyncio.CancelledError:
             return
         except AudioUnavailable as exc:
@@ -311,19 +331,14 @@ class VoiceBridge(QObject):
             self._emit_state("Idle")
             return
         finally:
-            self.ptt_active = False
             cap.close()
             if self.capture is cap:
                 self.capture = None
-            self.amplitudeChanged.emit(0.0)
-
-        if self.ptt_chunks:
-            audio = np.concatenate(self.ptt_chunks)
-            self.ptt_chunks.clear()
-            await self._process_utterance(audio)
-        else:
-            self._emit_state("Idle")
-        self.refresh()
+            if self.mic_task == asyncio.current_task():
+                self.ptt_active = False
+                self.mic_task = None
+                self.amplitudeChanged.emit(0.0)
+                self.refresh()
 
     async def _listen_loop(self) -> None:
         cap = MicCapture(self.voice_settings.input_device)
@@ -443,7 +458,7 @@ class VoiceBridge(QObject):
         if self._prefer_elevenlabs():
             self.bargeIn()
             self.speak_cancel = asyncio.Event()
-            queue: asyncio.Queue[str | None] = asyncio.Queue()
+            queue: asyncio.Queue[str | NarratedLine | None] = asyncio.Queue()
             for part in re.split(r"(?<=[.!?])\s+|\n+", cleaned):
                 if part.strip():
                     queue.put_nowait(part.strip())
@@ -461,12 +476,44 @@ class VoiceBridge(QObject):
     def startSpeechStream(self) -> None:
         if not self.voice_settings.tts_enabled or not self.voice_settings.realtime_voice:
             return
+        self._start_queue()
+
+    def _start_queue(self, *, narration: bool = False) -> None:
         self.bargeIn()
         self.speak_cancel = asyncio.Event()
         self.speak_queue = asyncio.Queue()
         self.speak_task = self.providers.launch(
-            self._speech_stream_loop(self.speak_queue, self.speak_cancel)
+            self._speech_stream_loop(self.speak_queue, self.speak_cancel, narration=narration)
         )
+
+    async def announce_action(self, text: str) -> None:
+        if not self.voice_settings.tts_enabled:
+            return
+        if not self.narrating or self.speak_queue is None:
+            self._start_queue(narration=True)
+            self.narrating = True
+        assert self.speak_queue is not None and self.speak_task is not None
+        ready = asyncio.get_running_loop().create_future()
+        self.speak_queue.put_nowait(NarratedLine(text, ready))
+        try:
+            # Start the action as audio reaches the player. A slow or missing
+            # voice engine must leave the visible progress cue usable on its own.
+            await asyncio.wait((ready, self.speak_task), timeout=3, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            ready.cancel()
+
+    def say_result(self, text: str) -> None:
+        if not text or len(text) > 4000:
+            return
+        if self.narrating:
+            self.pushSpeechChunk(text)
+        else:
+            self.speak(text)
+
+    def finish_narration(self) -> None:
+        if self.narrating:
+            self.endSpeechStream()
+            self.narrating = False
 
     @Slot(str)
     def pushSpeechChunk(self, text: str) -> None:
@@ -488,25 +535,24 @@ class VoiceBridge(QObject):
         return cfg.tts_engine == "auto" and not list_piper_voices()
 
     async def _speech_stream_loop(
-        self, queue: asyncio.Queue[str | None], cancel: asyncio.Event
+        self, queue: asyncio.Queue[str | NarratedLine | None], cancel: asyncio.Event,
+        *, narration: bool = False,
     ) -> None:
         cfg = self.voice_settings
-        player = StreamingAudioPlayer(
-            ELEVENLABS_RATE,
-            cfg.output_device,
-            cancel,
-            lambda amp: self.amplitudeChanged.emit(amp),
-        )
-        started = False
+        player: StreamingAudioPlayer | None = None
         try:
             loop = asyncio.get_running_loop()
             while not cancel.is_set():
-                sentence = await queue.get()
-                if sentence is None:
+                item = await queue.get()
+                if item is None:
                     break
-                if not started:
+                sentence = item.text if isinstance(item, NarratedLine) else item
+                on_started = item.playback_started if isinstance(item, NarratedLine) else None
+                if player is None:
+                    player = StreamingAudioPlayer(
+                        ELEVENLABS_RATE, cfg.output_device, cancel, self.amplitudeChanged.emit
+                    )
                     player.start(loop)
-                    started = True
                     self._emit_state("Speaking")
                 if self._prefer_elevenlabs():
                     key = await asyncio.to_thread(read_elevenlabs_key)
@@ -524,13 +570,24 @@ class VoiceBridge(QObject):
                     async for pcm in stream_elevenlabs_pcm(
                         sentence, vid, model_id, cfg.tts_speed, key, cancel
                     ):
-                        player.push(pcm)
+                        player.push(pcm, on_started)
+                        if len(pcm):
+                            on_started = None
                 else:
                     samples, rate, _eng, note = await synthesize(sentence, cfg)
                     if note:
                         self.statusChanged.emit(note)
-                    player.push(resample_pcm(samples, rate, ELEVENLABS_RATE))
-            if started and not cancel.is_set():
+                    player.push(resample_pcm(samples, rate, ELEVENLABS_RATE), on_started)
+                if narration:
+                    # A long tool or approval can leave minutes between lines.
+                    # Release the device and let the mic hear the next request.
+                    player.finish()
+                    await player.wait_finished()
+                    player = None
+                    self.echo_until = time.monotonic() + 0.35
+                    if queue.empty() and not cancel.is_set():
+                        self._emit_state("Listening" if self.mic_task and not self.mic_task.done() else "Thinking")
+            if player is not None and not cancel.is_set():
                 player.finish()
                 await player.wait_finished()
         except asyncio.CancelledError:
@@ -538,11 +595,13 @@ class VoiceBridge(QObject):
         except (TtsUnavailable, AudioUnavailable) as exc:
             self.statusChanged.emit(str(exc))
         finally:
-            player.close()
+            if player is not None:
+                player.close()
             self.echo_until = time.monotonic() + 0.35
             self.amplitudeChanged.emit(0.0)
             if self.speak_queue is queue:
                 self.speak_queue = None
+                self.narrating = False
             if self.speak_task == asyncio.current_task():
                 self.speak_task = None
                 self._emit_state(

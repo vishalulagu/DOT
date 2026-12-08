@@ -1,13 +1,16 @@
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
+from platformdirs import user_config_path
 from pydantic import SecretStr
 
 from dot.config.secrets import Secrets
+from dot.providers.chatgpt_auth import ChatGPTAuthStore
 from dot.providers.client import (
     Chunk,
     HTTPProvider,
@@ -58,26 +61,44 @@ def update_credentials(profile: Profile, key: str, headers: str) -> None:
     vault.write(profile.vault_slot, SecretStr(json.dumps(fields)))
 
 
+_AUTH_DATA_DIR: Path | None = None
+
+
+def set_auth_data_dir(path: Path) -> None:
+    global _AUTH_DATA_DIR
+    _AUTH_DATA_DIR = path
+
+
+def chatgpt_auth_store() -> ChatGPTAuthStore:
+    return ChatGPTAuthStore(
+        _AUTH_DATA_DIR or user_config_path("DOT", appauthor=False)
+    )
+
+
 @asynccontextmanager
 async def open_provider(profile: Profile) -> AsyncIterator[LLMProvider]:
-    secret = await asyncio.to_thread(lambda: Secrets().read(profile.vault_slot))
-    fields = json.loads(secret.get_secret_value()) if secret else {}
-    key = fields.get("key")
     headers = {}
-    if profile.id == "anthropic":
-        headers["anthropic-version"] = "2023-06-01"
-    if key:
+    if profile.id == "chatgpt_auth":
+        token = await chatgpt_auth_store().ensure_valid_access_token()
+        headers["Authorization"] = "Bearer " + token
+    else:
+        secret = await asyncio.to_thread(lambda: Secrets().read(profile.vault_slot))
+        fields = json.loads(secret.get_secret_value()) if secret else {}
+        key = fields.get("key")
         if profile.id == "anthropic":
-            headers["x-api-key"] = key
-        elif profile.id == "gemini":
-            headers["x-goog-api-key"] = key
-        else:
-            headers["Authorization"] = "Bearer " + key
-    headers.update(fields.get("headers", {}))
+            headers["anthropic-version"] = "2023-06-01"
+        if key:
+            if profile.id == "anthropic":
+                headers["x-api-key"] = key
+            elif profile.id == "gemini":
+                headers["x-goog-api-key"] = key
+            else:
+                headers["Authorization"] = "Bearer " + key
+        headers.update(fields.get("headers", {}))
     async with httpx.AsyncClient(
         base_url=profile.url.rstrip("/") + "/",
         headers=headers,
-        timeout=httpx.Timeout(45, connect=10),
+        timeout=httpx.Timeout(60 if profile.id == "chatgpt_auth" else 45, connect=10),
         follow_redirects=False,
         trust_env=False,
     ) as client:
@@ -86,7 +107,7 @@ async def open_provider(profile: Profile) -> AsyncIterator[LLMProvider]:
 
 async def conversation(
     profiles: list[Profile], messages: list[Message], tools: list[Tool] | None = None
-) -> AsyncIterator[tuple[Profile, Chunk]]:
+) -> AsyncGenerator[tuple[Profile, Chunk]]:
     last = ProviderError("Choose an enabled provider first.")
     for profile in profiles:
         for attempt in range(2):

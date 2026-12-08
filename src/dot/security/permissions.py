@@ -62,7 +62,7 @@ _BLOCKED_SHELL_PATTERNS = [
         r"-enc(odedcommand)?\b",
         r"\bfrombase64string\b",
         r"\b(cmdkey|vaultcmd|keyring)\b",
-        r"(\.ssh|\.aws|\.gnupg|\.kube|localappdata\\dot|appdata\\local\\dot|settings\.json|desktop\.sqlite3)",
+        r"(\.ssh|\.aws|\.gnupg|\.kube|localappdata\\dot|appdata\\local\\dot|settings\.json|desktop\.sqlite3|chatgpt-auth\.bin|chatgpt-host\.json)",
         r"\b(iwr|invoke-webrequest|irm|invoke-restmethod|curl|wget)\b.*(\||iex|invoke-expression|start-process|powershell|cmd)",
         r"\bnet\s+(user|localgroup)\b",
         r"\btakeown\b",

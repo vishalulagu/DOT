@@ -48,6 +48,7 @@ function updateClock() {
 
 }
 function setState(value) {
+  if (value !== "Speaking" && value !== "Listening" && globe.setAmplitude) globe.setAmplitude(null);
   states.value=value; globe.update(value,reduced,gain);
   if (byId("mic") && (!voice || !voiceState.listening)) {
     const listening = value === "Listening";
@@ -190,7 +191,7 @@ function setModel(name) {
 }
 function submitCommand(text) {
   if (!text) return;
-  cancelStream(); cancelLive(false); appendMessage("YOU",text);
+  cancelStream(); cancelLive(true); appendMessage("YOU",text);
   if (desktopCommand(text)) { setState("Thinking"); desktop.submit(text); return; }
   desktop.cancelTurn();
   if (providerState.active) { startLive(text); return; }
@@ -226,7 +227,7 @@ if (byId("toolsToggle")) {
 byId("stop").onclick=()=>{desktop.stop();};
 model.onchange=()=>{const option=model.selectedOptions[0]; providers.activate(option.dataset.provider || "",option.text);};
 byId("timerToggle").onclick=()=>{byId("input").value='/tool remind {"seconds":300,"text":"Timer finished"}';byId("input").focus();};
-const tabs = ["Providers","Voice","Permissions","Appearance","General","Logs"];
+const tabs = ["Providers","Voice","Permissions","Skills","Memory","Appearance","General","Logs"];
 function settingsGroup(parent, title) {
   const group = document.createElement("fieldset");
   group.className = "settingsGroup";
@@ -327,12 +328,14 @@ function showTab(name) {
     renderProviderSettings(options);
   } else if (name === "Voice") {
     renderVoiceSettings(options);
+  } else if (name === "Skills") {
+    renderSkillsSettings(options);
+  } else if (name === "Memory") {
+    renderMemorySettings(options);
   } else if (name === "General") {
     renderGeneralSettings(options);
   } else if (name === "Permissions" || name === "Logs") {
     desktopSettings(name,options);
-
-
   }
 }
 for (const name of tabs) {
@@ -352,11 +355,12 @@ byId("tabs").onkeydown = event => {
 };
 byId("settings").onclick=()=>{showTab(tab);byId("overlay").showModal();};
 byId("dismiss").onclick=()=>byId("overlay").close();
-setModel(model.value); setState("Idle"); setInterval(updateClock,1000);
+setModel(model.value); setState("Idle"); if (typeof initDashboard === "function") initDashboard(); setInterval(updateClock,1000);
 new QWebChannel(qt.webChannelTransport, channel => {
   shell=channel.objects.shell;
   connectProviders(channel.objects.providers);
   connectDesktop(channel.objects.desktop);
+  if (channel.objects.memory && typeof connectMemory === "function") connectMemory(channel.objects.memory);
   connectVoice(channel.objects.voice);
   function motion(value) {
     reduced=value; setState(states.value);

@@ -50,6 +50,7 @@ from dot.platform.desktop import (
     unregister_stop,
 )
 from dot.ui.desktop_bridge import DesktopBridge
+from dot.ui.memory_bridge import MemoryBridge
 from dot.ui.provider_bridge import ProviderBridge
 from dot.ui.voice_bridge import VoiceBridge
 
@@ -62,6 +63,8 @@ ASSETS = frozenset(
         "shell.js",
         "providers.js",
         "desktop.js",
+        "dashboard.js",
+        "memory.js",
         "voice.js",
         "globe.js",
         "globe-gpu.js",
@@ -135,6 +138,7 @@ class Bridge(QObject):
                 "paths": {
                     "settings": str(self._path),
                     "database": str(self._path.with_name("desktop.sqlite3")),
+                    "skills": str(self._path.parent / "skills"),
                     "logs": str(log_file),
                 },
             }
@@ -291,6 +295,9 @@ class MainWindow(QMainWindow):
         self.providers = ProviderBridge(path, settings, self.channel)
         self.desktop = DesktopBridge(self.providers, int(self.winId()))
         self.voice = VoiceBridge(self.providers, self.channel)
+        self.memory_bridge = MemoryBridge(self.providers, self.channel)
+        self.desktop.announce = self.voice.announce_action
+        self.providers.turnStarted.connect(self.voice.bargeIn)
         self.desktop.hotkey = register_stop(int(self.winId()), settings.stop_hotkey)
         self.voice.ptt_hotkey = register_ptt(int(self.winId()), settings.ptt_hotkey)
         self.quit_timer = QTimer(self)
@@ -301,6 +308,7 @@ class MainWindow(QMainWindow):
         self.channel.registerObject("desktop", self.desktop)
         self.channel.registerObject("providers", self.providers)
         self.channel.registerObject("voice", self.voice)
+        self.channel.registerObject("memory", self.memory_bridge)
         self.channel.registerObject("shell", self.bridge)
         self.page.setWebChannel(self.channel)
         self._fullscreen_shortcut = QShortcut(QKeySequence("F11"), self)
@@ -346,13 +354,17 @@ class MainWindow(QMainWindow):
         self.close()
 
     def handle_activity(self, kind: str, message: str) -> None:
-        if kind == "stop":
+        if kind in {"result", "reminder"}:
+            self.voice.say_result(message)
+        elif kind == "idle":
+            self.voice.finish_narration()
+        elif kind == "stop":
             self.quit_timer.stop()
             self.voice.stopAll()
 
     def handle_app_control(self, action: str) -> None:
         if action == "quit":
-            self.quit_timer.start(5000)
+            self.quit_timer.start(7000)
         elif action == "minimize":
             self.showMinimized()
         elif action == "tray":
@@ -527,7 +539,6 @@ class MainWindow(QMainWindow):
             return
         self.desktop.cancelTurn()
         self.providers.stop()
-        self.providers.history.clear()
         self.bridge.historyCleared.emit()
 
     def changeEvent(self, event: QEvent) -> None:

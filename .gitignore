@@ -6,8 +6,39 @@ dist/
 wheels/
 *.egg-info
 
-# Virtual environments
-.venv
+# Tooling caches & temp folders
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+tmp*/
 
-# Local Windows shortcuts
+# Virtual environments
+.venv/
+venv/
+
+# Coverage & test artifacts
+.coverage
+htmlcov/
+
+# Local data, logs, secrets & credentials
+*.log
+*.sqlite3
+*.sqlite3-*
+*.db
+*.bin
+.env
+.env.*
+chatgpt-host.json
+settings.json
+
+# Local planning notes & shortcuts
+plan.md
+to-do.md
 *.lnk
+
+# Editor & OS metadata
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store

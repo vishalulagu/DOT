@@ -341,7 +341,7 @@ class StreamingAudioPlayer:
         self.device_name = device_name
         self.cancel = cancel
         self.on_amplitude = on_amplitude
-        self._chunks: deque[np.ndarray] = deque()
+        self._chunks: deque[tuple[np.ndarray, Callable[[], None] | None]] = deque()
         self._offset = 0
         self._ended = False
         self._lock = threading.Lock()
@@ -364,7 +364,9 @@ class StreamingAudioPlayer:
             amp_acc: list[np.ndarray] = []
             with self._lock:
                 while written < frames and self._chunks:
-                    head = self._chunks[0]
+                    head, on_started = self._chunks[0]
+                    if self._offset == 0 and on_started is not None:
+                        loop.call_soon_threadsafe(on_started)
                     avail = len(head) - self._offset
                     take = min(avail, frames - written)
                     part = head[self._offset : self._offset + take]
@@ -403,16 +405,16 @@ class StreamingAudioPlayer:
                 "Audio output device unavailable or disconnected."
             ) from exc
 
-    def push(self, samples: np.ndarray) -> None:
+    def push(self, samples: np.ndarray, on_started: Callable[[], None] | None = None) -> None:
         mono = np.asarray(samples, dtype=np.float32).reshape(-1)
         if len(mono) == 0 or self.cancel.is_set():
             return
         with self._lock:
-            self._chunks.append(mono)
+            self._chunks.append((mono, on_started))
 
     def finish(self) -> None:
         with self._lock:
-            self._chunks.append(np.zeros(int(self.sample_rate * 0.08), dtype=np.float32))
+            self._chunks.append((np.zeros(int(self.sample_rate * 0.08), dtype=np.float32), None))
             self._ended = True
 
     async def wait_finished(self) -> bool:

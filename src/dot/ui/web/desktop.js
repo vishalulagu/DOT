@@ -3,7 +3,9 @@ let desktop, approvalId = "", toolsEnabled = true;
 const cpuHistory = [], networkHistory = [];
 function desktopCommand(text) {
   const t = text.trim();
-  if (/^(?:open (?:notepad|calculator)[.!?]?$|(?:list files in|open folder|create folder|read file) .+|(?:delete|recycle) .+)/i.test(t) || t.startsWith("/tool ") || t.startsWith("/do ")) return true;
+  if (toolsEnabled && !providerState.active && /^open\s+\S/i.test(t)) return true;
+  const appLaunch = /^(?:launch [\p{L}\p{N}_][\p{L}\p{N}_ .+()-]{0,79}|[\p{L}\p{M}\p{N}_ .+()-]{1,82} (?:open (?:pannu(?:nga)?|panu)|திற|திறக்கவும்|ஓபன் பண்ணு))[.!?]*$/iu;
+  if (appLaunch.test(t) || /^(?:open (?:notepad|calculator|whatsapp)[.!?]?$|(?:list files in|open folder|create folder|read file) .+|(?:delete|recycle) .+)/i.test(t) || t.startsWith("/tool ") || t.startsWith("/do ")) return true;
   return Boolean(toolsEnabled && typeof providerState !== "undefined" && providerState.active);
 }
 function spark(id, history, value, maximum) {
@@ -80,7 +82,23 @@ function connectDesktop(bridge) {
     if(byId("permMode")&&cfg.policy&&cfg.policy.mode){
       byId("permMode").value=cfg.policy.mode;
     }
+    if(byId("guiToggle")){
+      const guiOn=Boolean(cfg.computerUse);
+      byId("guiToggle").setAttribute("aria-pressed",String(guiOn));
+      byId("guiToggle").textContent=guiOn?"GUI ON":"GUI OFF";
+    }
   });
+  if(byId("guiToggle")){
+    byId("guiToggle").onclick=()=>{
+      const next=byId("guiToggle").getAttribute("aria-pressed")!=="true";
+      desktop.setComputerUse(next,msg=>{
+        byId("guiToggle").setAttribute("aria-pressed",String(next));
+        byId("guiToggle").textContent=next?"GUI ON":"GUI OFF";
+        record(msg);
+        if(byId("voiceBanner"))byId("voiceBanner").textContent=msg;
+      });
+    };
+  }
   if(byId("permMode")){
     byId("permMode").onchange=()=>desktop.setAccessMode(byId("permMode").value,msg=>{
       record(msg);
@@ -122,9 +140,9 @@ function connectDesktop(bridge) {
   byId("abort").onclick=()=>bridge.stop();
   bridge.activity.connect((kind,text)=>{
     if(kind==="status")record(text);
+    if(kind==="progress")appendMessage("DOT",text);
     if(kind==="result" || kind==="reminder"){
       appendMessage(kind==="result"?"DOT · Desktop":"Reminder",text);
-      if(typeof voice!=="undefined"&&voice&&text&&text.length<=4000)voice.speak(text);
     }
     if(kind==="idle"&&states.value!=="Speaking")setState("Idle");
     if(kind==="stop"){cancelStream();cancelLive(true);setState("Idle");record(text);}

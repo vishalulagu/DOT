@@ -56,7 +56,7 @@ function connectVoice(bridge) {
     if (ptt) {
       ptt.textContent = voiceState.pttActive
         ? "Release to send"
-        : (voiceState.pttHotkey ? "Talk · Ctrl+Alt+Space" : "Hold to talk");
+        : (voiceState.pttHotkey ? "Talk · " + voiceState.pttShortcut : "Hold to talk");
       ptt.setAttribute("aria-pressed", String(voiceState.pttActive));
     }
     const mic = byId("mic");
@@ -65,9 +65,15 @@ function connectVoice(bridge) {
       else mic.textContent = voiceState.listening ? "Mic ON" : "Mic OFF";
       mic.setAttribute("aria-pressed", String(voiceState.listening));
     }
-    if (byId("overlay").open && tab === "Voice") renderVoiceSettings(byId("options"));
+    if (byId("overlay").open && tab === "Voice") {
+      byId("voiceForm")?.dispatchEvent(new Event("inventorychange"));
+    }
   });
   bridge.stateChanged.connect(value => {
+    if (value === "Idle" || value === "Thinking") {
+      liveAmplitude = 0;
+      if (globe.setAmplitude) globe.setAmplitude(null);
+    }
     setState(value);
   });
   bridge.amplitudeChanged.connect(amp => {
@@ -93,28 +99,38 @@ function renderVoiceSettings(root) {
   root.replaceChildren();
   const cfg = voiceState.settings;
   const form = document.createElement("form");
+  form.id = "voiceForm";
   form.className = "providerForm";
   root.append(form);
+  let group = settingsGroup(form, "Audio devices");
+  const devices = group;
 
   function addField(labelText, el) {
     const label = document.createElement("label");
     label.append(labelText, el);
-    form.append(label);
+    group.append(label);
     return el;
   }
 
   const inputSel = document.createElement("select");
+  function selectSaved(select, value) {
+    if (value && ![...select.options].some(option => option.value === value)) {
+      select.add(new Option(value + " (unavailable)", value));
+    }
+    select.value = value;
+  }
   inputSel.add(new Option("System default microphone", ""));
   for (const name of voiceState.devices.inputs) inputSel.add(new Option(name, name));
-  inputSel.value = cfg.input_device;
+  selectSaved(inputSel, cfg.input_device);
   addField("Input device", inputSel);
 
   const outputSel = document.createElement("select");
   outputSel.add(new Option("System default speaker", ""));
   for (const name of voiceState.devices.outputs) outputSel.add(new Option(name, name));
-  outputSel.value = cfg.output_device;
+  selectSaved(outputSel, cfg.output_device);
   addField("Output device", outputSel);
 
+  group = settingsGroup(form, "Speech recognition");
   const modelSel = document.createElement("select");
   for (const size of ["tiny", "base", "small", "medium", "large-v3-turbo"]) {
     const ready = voiceState.models[size] ? "cached offline" : "download needed";
@@ -130,6 +146,9 @@ function renderVoiceSettings(root) {
   langSel.value = cfg.language;
   addField("Speech language", langSel);
 
+  const recognition = group;
+  group = settingsGroup(form, "Speech playback");
+  const playback = group;
   const ttsEngineSel = document.createElement("select");
   for (const [val, txt] of [
     ["auto", "Auto (Piper → ElevenLabs → Edge → SAPI)"],
@@ -148,9 +167,11 @@ function renderVoiceSettings(root) {
   for (const v of voiceState.voices) {
     ttsVoiceSel.add(new Option(v.label, v.id));
   }
-  ttsVoiceSel.value = cfg.tts_voice;
+  selectSaved(ttsVoiceSel, cfg.tts_voice);
   addField("TTS voice", ttsVoiceSel);
 
+  group = settingsGroup(form, "ElevenLabs");
+  const elevenLabs = group;
   const elModelSel = document.createElement("select");
   for (const [val, txt] of [
     ["eleven_flash_v2_5", "Flash v2.5 (~75 ms · real-time)"],
@@ -180,6 +201,7 @@ function renderVoiceSettings(root) {
   elVoiceIdInput.value = cfg.elevenlabs_voice_id || "";
   addField("ElevenLabs Voice ID", elVoiceIdInput);
 
+  group = playback;
   const speedInput = document.createElement("input");
   speedInput.type = "number";
   speedInput.min = "0.5";
@@ -191,7 +213,9 @@ function renderVoiceSettings(root) {
   const wakeCheck = document.createElement("input");
   wakeCheck.type = "checkbox";
   wakeCheck.checked = cfg.wake_word;
+  group = recognition;
   addField('Enable "Hey DOT" wake word', wakeCheck);
+  group = playback;
 
   const ttsCheck = document.createElement("input");
   ttsCheck.type = "checkbox";
@@ -249,16 +273,40 @@ function renderVoiceSettings(root) {
   testBtn.textContent = "Test voice";
   testBtn.onclick = () => voice.speak(langSel.value === "ta" ? "வணக்கம், நான் டாட்." : "DOT real-time voice output is ready.");
 
-  actions.append(saveBtn, fetchElBtn, clearElBtn, dlBtn, refreshBtn, testBtn);
+  for (const [parent, buttons] of [[devices,[refreshBtn]],[recognition,[dlBtn]],[elevenLabs,[fetchElBtn,clearElBtn]]]) {
+    const row = document.createElement("div");
+    row.className = "providerActions";
+    row.append(...buttons);
+    parent.append(row);
+  }
+  actions.append(saveBtn, testBtn);
 
   const note = document.createElement("p");
   note.textContent =
     (voiceState.wakeNote || "") +
-    " Save your ElevenLabs key first, then click Fetch ElevenLabs voices. Keep Tools OFF (or ON for desktop actions) and turn Mic ON for continuous real-time voice chat.";
+    " Save voice settings before testing playback.";
   const status = document.createElement("p");
   status.id = "voiceStatus";
   status.setAttribute("role", "status");
   root.append(note, status);
+  function refreshChoices(select, options) {
+    const selected = select.value;
+    if (options.length === select.length && options.every((o,i) =>
+        o.value === select.options[i].value && o.text === select.options[i].text)) return;
+    if (selected && !options.some(o => o.value === selected)) options.push(new Option(selected + " (unavailable)", selected));
+    select.replaceChildren(...options);
+    select.value = selected;
+  }
+  form.addEventListener("inventorychange", () => {
+    refreshChoices(inputSel, [new Option("System default microphone",""), ...voiceState.devices.inputs.map(d => new Option(d,d))]);
+    refreshChoices(outputSel, [new Option("System default speaker",""), ...voiceState.devices.outputs.map(d => new Option(d,d))]);
+    refreshChoices(ttsVoiceSel, [new Option("Auto (match language)",""), ...voiceState.voices.map(v => new Option(v.label,v.id))]);
+    for (const option of modelSel.options) option.text = option.value + (voiceState.models[option.value] ? " (cached offline)" : " (download needed)");
+    clearElBtn.disabled = !voiceState.elevenlabsConfigured;
+    elKeyInput.placeholder = voiceState.elevenlabsConfigured ? "Saved in Windows Vault · blank keeps key" : "Enter ElevenLabs API key";
+    elKeyInput.parentElement.firstChild.textContent = voiceState.elevenlabsConfigured ? "ElevenLabs API key (saved)" : "ElevenLabs API key";
+    note.textContent = (voiceState.wakeNote || "") + " Save voice settings before testing playback.";
+  });
 
   form.onsubmit = e => {
     e.preventDefault();
@@ -278,7 +326,7 @@ function renderVoiceSettings(root) {
       realtime_voice: realtimeCheck.checked
     };
     voice.configureWithKey(JSON.stringify(updated), elKeyInput.value, msg => {
-      status.textContent = msg;
+      if (byId("voiceStatus")) byId("voiceStatus").textContent = msg;
       elKeyInput.value = "";
     });
   };

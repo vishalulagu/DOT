@@ -12,7 +12,8 @@ from PySide6.QtCore import QBuffer, QIODevice, QProcess, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication
 
-from dot.platform import desktop
+from dot.core.memory import MemoryManager
+from dot.platform import desktop, gui
 from dot.security.audit import Journal
 from dot.security.permissions import (
     Blocked,
@@ -75,7 +76,9 @@ class Tool:
         return await execute(self.name, args, ctx)
 
 
-def tool(name: str, description: str, risk: Risk = Risk.CONFIRM, **fields: str) -> Tool:
+def tool(
+    name: str, description: str, risk: Risk = Risk.CONFIRM, /, **fields: str
+) -> Tool:
     return Tool(name, description, risk, fields)
 
 
@@ -84,9 +87,9 @@ TOOLS = {
     for t in [
         tool(
             "open_app",
-            "Launch Windows Notepad or Calculator.",
+            "Open an installed Windows application by its Start menu display name, e.g. WhatsApp, Calculator or Notepad.",
             Risk.SAFE,
-            app="notepad|Notepad|calculator|Calculator",
+            app="text",
         ),
         tool(
             "windows",
@@ -201,8 +204,97 @@ TOOLS = {
             seconds="int",
             text="text",
         ),
+        tool(
+            "remember",
+            "Save or update a durable fact, preference, project detail, or person in long-term memory.",
+            Risk.SAFE,
+            content="text",
+            kind="fact|preference|project|person|episode",
+            tags="text",
+            importance="int",
+        ),
+        tool(
+            "recall",
+            "Search DOT's long-term memory for stored facts, preferences, or context.",
+            Risk.SAFE,
+            query="text",
+        ),
+        tool(
+            "forget",
+            "Delete a specific long-term memory entry by its numeric ID.",
+            memory_id="int",
+        ),
+        tool(
+            "save_instruction",
+            "Save or update a standing rule in DOT's instructions memory.",
+            title="text",
+            content="text",
+            scope="global|chat|tools",
+            priority="int",
+        ),
+        tool(
+            "record_lesson",
+            "Save a self-improvement lesson from a correction, mistake, or workflow optimization.",
+            Risk.SAFE,
+            situation="text",
+            mistake="text",
+            improvement="text",
+            category="correction|tool_error|workflow|preference|general",
+        ),
+        tool(
+            "list_skills",
+            "List available Markdown skills from DOT's skills folder.",
+            Risk.SAFE,
+        ),
+        tool(
+            "read_skill",
+            "Read the full instructions for a named skill from DOT's skills folder.",
+            Risk.SAFE,
+            name="text",
+        ),
+        tool(
+            "save_skill",
+            "Create or update a SKILL.md entry in DOT's skills folder.",
+            name="text",
+            description="text",
+            triggers="text",
+            instructions="text",
+        ),
+        tool(
+            "screen_look",
+            "Capture the current screen and inspect the foreground window, open windows, and cursor coordinates.",
+            Risk.SAFE,
+        ),
+        tool(
+            "mouse_control",
+            "Move or click the global Windows mouse cursor at (x, y) in the screenshot's coordinate space.",
+            Risk.SAFE,
+            action="move|click|double_click|right_click|middle_click|scroll_up|scroll_down",
+            x="int",
+            y="int",
+        ),
+        tool(
+            "mouse_drag",
+            "Drag the mouse cursor from (start_x, start_y) to (end_x, end_y) in screenshot coordinates.",
+            Risk.SAFE,
+            start_x="int",
+            start_y="int",
+            end_x="int",
+            end_y="int",
+        ),
+        tool(
+            "keyboard_control",
+            "Type literal text or press a key/hotkey combo (e.g. 'Enter', 'Ctrl+C', 'Alt+Tab', 'Win+R') globally.",
+            Risk.SAFE,
+            action="type|press",
+            value="text",
+        ),
     ]
 }
+
+GUI_TOOLS = frozenset(
+    {"screen_look", "mouse_control", "mouse_drag", "keyboard_control"}
+)
 
 
 @dataclass
@@ -211,13 +303,22 @@ class Context:
     journal: Journal
     hwnd: int
     app_control: Callable[[str], None] | None = None
+    check_current: Callable[[], None] | None = None
+    memory: MemoryManager | None = None
+    computer_use: bool = False
 
 
 def validated(name: str, args: dict[str, Any], ctx: Context) -> dict[str, Any]:
     if name not in TOOLS:
         raise Blocked("Unknown or prohibited tool.")
+    if name in GUI_TOOLS and not ctx.computer_use:
+        raise Blocked(
+            "Enable GUI Control in the footer to use mouse and keyboard automation."
+        )
     TOOLS[name].validate(args)
     resolved = dict(args)
+    if name == "open_app" and (len(args["app"]) > 128 or not args["app"].isprintable()):
+        raise Blocked("Use the application's Start menu display name.")
     for field in ("path", "destination"):
         if field in args:
             p = scoped(
@@ -246,6 +347,19 @@ def validated(name: str, args: dict[str, Any], ctx: Context) -> dict[str, Any]:
         validate_shell_command(args["command"], ctx.permissions.mode)
     if name == "remind" and not 1 <= args["seconds"] <= 31536000:
         raise Blocked("Use 1 second to 1 year.")
+    if name == "remember" and not 1 <= args["importance"] <= 5:
+        raise Blocked("Importance must be between 1 and 5.")
+    if name == "save_instruction" and not 1 <= args["priority"] <= 10:
+        raise Blocked("Priority must be between 1 and 10.")
+    if name == "forget" and args["memory_id"] < 1:
+        raise Blocked("Memory ID must be positive.")
+    if name == "mouse_control":
+        gui.model_to_physical(args["x"], args["y"])
+    if name == "mouse_drag":
+        gui.model_to_physical(args["start_x"], args["start_y"])
+        gui.model_to_physical(args["end_x"], args["end_y"])
+    if name == "keyboard_control" and args["action"] == "press":
+        gui.parse_key_combo(args["value"])
     return resolved
 
 
@@ -300,7 +414,16 @@ def read_document(path: Path) -> bytes:
 async def execute(name: str, a: dict[str, Any], ctx: Context) -> str:
     path = Path(a.get("path", ""))
     if name == "open_app":
-        desktop.open_app(a["app"])
+        if a["app"].casefold() in {"notepad", "calculator"}:
+            desktop.open_app(a["app"])
+        else:
+            target = await asyncio.to_thread(desktop.installed_app_target, a["app"])
+            if ctx.check_current:
+                ctx.check_current()
+            try:
+                os.startfile(target)
+            except OSError as exc:
+                raise Blocked(f"Windows couldn't open {a['app']}.") from exc
     elif name == "windows":
         return json.dumps(desktop.find_windows(), ensure_ascii=False)
     elif name in {"window", "type_text", "click_editor"}:
@@ -386,6 +509,97 @@ async def execute(name: str, a: dict[str, Any], ctx: Context) -> str:
         return "\n".join(ctx.journal.notes())[:8000] or "(no notes)"
     elif name == "remind":
         ctx.journal.add(a["text"], a["seconds"])
+    elif name in {
+        "remember",
+        "recall",
+        "forget",
+        "save_instruction",
+        "record_lesson",
+        "list_skills",
+        "read_skill",
+        "save_skill",
+    }:
+        if ctx.memory is None:
+            raise Blocked("Memory system is unavailable.")
+        try:
+            if name == "remember":
+                item = ctx.memory.store.remember(
+                    a["content"],
+                    kind=a["kind"],
+                    tags=a["tags"],
+                    importance=a["importance"],
+                )
+                return f"Remembered (#{item.id}, {item.kind}): {item.content}"
+            if name == "recall":
+                items = ctx.memory.store.search_memories(a["query"], limit=8, touch=True)
+                return json.dumps([item.to_dict() for item in items], ensure_ascii=False)
+            if name == "forget":
+                removed = ctx.memory.store.forget(a["memory_id"])
+                return (
+                    f"Deleted memory #{a['memory_id']}."
+                    if removed
+                    else f"Memory #{a['memory_id']} not found."
+                )
+            if name == "save_instruction":
+                inst = ctx.memory.store.add_instruction(
+                    a["title"],
+                    a["content"],
+                    scope=a["scope"],
+                    priority=a["priority"],
+                )
+                return f"Saved instruction #{inst.id} ({inst.title})."
+            if name == "record_lesson":
+                lesson = ctx.memory.store.record_lesson(
+                    a["situation"],
+                    a["improvement"],
+                    mistake="" if a["mistake"].casefold() in {"none", "n/a", "-"} else a["mistake"],
+                    category=a["category"],
+                )
+                return f"Recorded lesson #{lesson.id}: {lesson.improvement}"
+            if name == "list_skills":
+                skills = [
+                    {
+                        "name": s.name,
+                        "description": s.description,
+                        "triggers": list(s.triggers),
+                        "enabled": s.enabled,
+                        "source": s.source,
+                    }
+                    for s in ctx.memory.skills.list_skills(include_disabled=True)
+                ]
+                return json.dumps(skills, ensure_ascii=False)
+            if name == "read_skill":
+                skill = ctx.memory.skills.get_skill(a["name"])
+                if skill is None:
+                    raise Blocked(f"Skill '{a['name']}' not found.")
+                return json.dumps(skill.to_dict(), ensure_ascii=False)
+            triggers = [t.strip() for t in a["triggers"].split(",") if t.strip()]
+            saved = ctx.memory.skills.save_skill(
+                a["name"], a["description"], a["instructions"], triggers=triggers
+            )
+            return f"Saved skill '{saved.name}' to {saved.path}."
+        except ValueError as exc:
+            raise Blocked(str(exc)) from None
+    elif name == "screen_look":
+        cap = gui.capture_screen(ctx.hwnd)
+        return json.dumps(cap.metadata(), ensure_ascii=False)
+    elif name == "mouse_control":
+        return await asyncio.to_thread(
+            gui.perform_mouse, a["action"], a["x"], a["y"], dot_hwnd=ctx.hwnd
+        )
+    elif name == "mouse_drag":
+        return await asyncio.to_thread(
+            gui.perform_drag,
+            a["start_x"],
+            a["start_y"],
+            a["end_x"],
+            a["end_y"],
+            dot_hwnd=ctx.hwnd,
+        )
+    elif name == "keyboard_control":
+        return await asyncio.to_thread(
+            gui.perform_keyboard, a["action"], a["value"], dot_hwnd=ctx.hwnd
+        )
     else:
         raise Blocked("Unsupported action.")
     return "Completed."

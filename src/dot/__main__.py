@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import sqlite3
 import sys
 
 from platformdirs import user_config_path, user_log_path
@@ -35,7 +36,16 @@ def main() -> int:
         return 1
 
     logger.info("startup")
-    window = MainWindow(path, settings, smoke_test=args.smoke_test)
+    try:
+        window = MainWindow(path, settings, smoke_test=args.smoke_test)
+    except (OSError, sqlite3.Error):
+        logger.error("config_error")
+        message = f"Could not open the desktop database at {path.with_name('desktop.sqlite3')}."
+        if args.smoke_test:
+            print(message, file=sys.stderr)
+        else:
+            QMessageBox.critical(None, "DOT startup failed", message)
+        return 1
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
     timeout = QTimer(window)
@@ -54,7 +64,7 @@ def main() -> int:
         logger.error("hud_error")
         if not args.smoke_test:
             QMessageBox.critical(window, "DOT", "The local HUD failed to initialize.")
-        window.close()
+        window.quit_app()
 
     window.bridge.connected.connect(ready)
     timeout.timeout.connect(failed)

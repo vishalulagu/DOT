@@ -3,8 +3,17 @@ function createGlobe(canvas) {
   const ctx = canvas.getContext("2d", {alpha: false});
   let frame = 0, last = 0, phase = 0, rotY = 0, rotX = 0;
   let state = "Idle", reduced = false, paused = false, intensity = 1;
-  let targetAmp = null, smoothAmp = 0.2, smoothSpeed = 1.0, smoothWave = 0.065;
+  let targetAmp = null, lastAmpTime = 0, smoothAmp = 0.0, speechEnergy = 0.0, smoothSpeed = 0.65, smoothWave = 0.032, smoothScale = 0.72;
+  let accentRgb = "255,174,86";
   let width = 0, height = 0, dpr = 1;
+
+  function syncAccentRgb() {
+    const raw = getComputedStyle(document.body).getPropertyValue("--accent").trim();
+    if (raw.startsWith("#") && raw.length === 7) {
+      const n = parseInt(raw.slice(1), 16);
+      accentRgb = `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
+    }
+  }
 
   const SPHERE_COUNT = 2400;
   const HALO_COUNT = 320;
@@ -94,28 +103,45 @@ function createGlobe(canvas) {
     last = now;
 
     const targetSpeed =
-      state === "Thinking" ? 2.35 :
-      state === "Speaking" ? 1.65 :
-      state === "Listening" ? 1.35 : 0.9;
+      state === "Thinking" ? 2.45 :
+      state === "Speaking" ? 1.85 :
+      state === "Listening" ? 1.35 : 0.65;
     smoothSpeed += (targetSpeed - smoothSpeed) * Math.min(1, dt * 5);
 
+    const hasLiveAudio =
+      targetAmp !== null &&
+      (state === "Speaking" || state === "Listening") &&
+      (now - lastAmpTime) < 450;
     const liveAmp =
       reduced ? 0 :
-      (targetAmp !== null && (state === "Speaking" || state === "Listening"))
+      hasLiveAudio
         ? targetAmp
-        : (0.28 + 0.18 * Math.sin(phase * 1.7) * Math.cos(phase * 0.9));
-    smoothAmp += (liveAmp - smoothAmp) * Math.min(1, dt * 10);
+        : state === "Speaking"
+          ? Math.max(0, 0.36 + 0.32 * Math.sin(phase * 3.7) * Math.cos(phase * 1.9) + 0.16 * Math.sin(phase * 6.1))
+          : state === "Listening"
+            ? 0.2 + 0.12 * Math.sin(phase * 2.1)
+            : 0;
+    const ampRate = liveAmp > smoothAmp ? 26 : 9.5;
+    smoothAmp += (liveAmp - smoothAmp) * Math.min(1, dt * ampRate);
+    speechEnergy += (smoothAmp - speechEnergy) * Math.min(1, dt * (smoothAmp > speechEnergy ? 12 : 4.2));
 
     const targetWave =
-      state === "Speaking" ? 0.078 + 0.105 * smoothAmp :
-      state === "Listening" ? 0.075 + 0.085 * smoothAmp :
-      state === "Thinking" ? 0.105 + 0.03 * Math.sin(phase * 2.4) :
-      0.068;
-    smoothWave += (targetWave - smoothWave) * Math.min(1, dt * 5.5);
+      state === "Speaking" ? 0.042 + 0.195 * smoothAmp :
+      state === "Listening" ? 0.048 + 0.13 * smoothAmp :
+      state === "Thinking" ? 0.105 + 0.035 * Math.sin(phase * 2.4) :
+      0.032;
+    smoothWave += (targetWave - smoothWave) * Math.min(1, dt * (state === "Speaking" ? 14 : 5.5));
+
+    const targetScale =
+      state === "Speaking" ? (reduced ? 0.98 : 0.86 + 0.12 * speechEnergy + 0.17 * smoothAmp) :
+      state === "Thinking" ? (reduced ? 0.91 : 0.91 + 0.035 * Math.sin(phase * 2.6)) :
+      state === "Listening" ? (reduced ? 0.88 : 0.82 + 0.14 * smoothAmp) :
+      0.72;
+    smoothScale += (targetScale - smoothScale) * Math.min(1, dt * (state === "Speaking" ? 15 : 6.5));
 
     if (!reduced) {
       const spin = dt * 0.22 * intensity * smoothSpeed;
-      phase += dt * (0.9 + 0.45 * (smoothSpeed - 0.9)) * intensity;
+      phase += dt * (0.9 + 0.45 * (smoothSpeed - 0.65) + (state === "Speaking" ? 1.55 * smoothAmp : 0)) * intensity;
       rotY += spin;
       rotX = 0.19 * Math.sin(phase * 0.29);
     }
@@ -125,22 +151,23 @@ function createGlobe(canvas) {
 
     const cx = width * 0.5;
     const cy = height * 0.5;
-    const R = Math.min(width, height) * 0.385;
+    const R = Math.min(width, height) * 0.39;
     if (R < 24) {
       if (!reduced) schedule();
       return;
     }
 
-    // Subtle deep ambient corona on pure black.
-    const breath = reduced ? 1 : (1 + 0.014 * Math.sin(phase * 1.15) + (state === "Speaking" ? 0.035 * smoothAmp : 0));
-    const orbR = R * breath;
-    const glow = ctx.createRadialGradient(cx, cy, orbR * 0.55, cx, cy, orbR * 1.24);
+    // Subtle deep ambient corona + voice-synced accent aura on pure black.
+    const breath = reduced ? 1 : (1 + (state === "Idle" ? 0.008 : 0.014) * Math.sin(phase * 1.15));
+    const orbR = R * smoothScale * breath;
+    const auraStrength = state === "Speaking" ? 0.05 + 0.18 * smoothAmp : state === "Listening" ? 0.04 + 0.10 * smoothAmp : 0;
+    const glow = ctx.createRadialGradient(cx, cy, orbR * 0.52, cx, cy, orbR * 1.28);
     glow.addColorStop(0, "rgba(255,255,255,0.015)");
-    glow.addColorStop(0.78, "rgba(220,232,240,0.042)");
+    glow.addColorStop(0.76, auraStrength > 0 ? `rgba(${accentRgb},${auraStrength.toFixed(3)})` : "rgba(220,232,240,0.042)");
     glow.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(cx, cy, orbR * 1.24, 0, Math.PI * 2);
+    ctx.arc(cx, cy, orbR * 1.28, 0, Math.PI * 2);
     ctx.fill();
 
     const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
@@ -182,10 +209,11 @@ function createGlobe(canvas) {
       const px = cx + rx * radial * orbR * depthFactor;
       const py = cy + ry * radial * orbR * depthFactor;
 
-      // Brightness: soft interior depth grid + intense glowing rim crests.
+      // Brightness: soft interior depth grid + intense glowing rim crests + speech pulse boost.
       const front = (rz + 1) * 0.5;
       const ridgeBoost = Math.max(0, crest) * 0.32;
-      let lum = front * 0.34 + Math.pow(limb, 1.85) * 0.68 + ridgeBoost * limb;
+      const voiceLift = (state === "Speaking" ? 0.26 : state === "Listening" ? 0.14 : 0) * smoothAmp;
+      let lum = front * 0.34 + Math.pow(limb, 1.85) * 0.68 + ridgeBoost * limb + voiceLift * (0.35 + limb);
       if (isHalo) lum = lum * 0.62 + Math.pow(limb, 2.6) * 0.42 - (baseRad[i] - 1.02) * 1.4;
       if (rz < -0.25 && limb < 0.55) lum *= 0.45;
 
@@ -248,10 +276,19 @@ function createGlobe(canvas) {
       state = next;
       reduced = motion;
       intensity = nextIntensity ?? intensity;
+      syncAccentRgb();
       schedule();
     },
     setAmplitude(amp) {
-      targetAmp = amp;
+      if (amp === null || amp === undefined) {
+        targetAmp = null;
+        lastAmpTime = 0;
+      } else {
+        const clamped = Math.min(1, Math.max(0, Number(amp) || 0));
+        targetAmp = Math.pow(Math.min(1, clamped * 1.35), 0.72);
+        lastAmpTime = performance.now();
+      }
+      schedule();
     },
     pause(value) {
       paused = value;

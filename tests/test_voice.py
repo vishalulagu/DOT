@@ -3,7 +3,7 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import numpy as np
@@ -50,6 +50,48 @@ def test_voice_settings_persistence_and_validation() -> None:
         VoiceSettings(tts_speed=5.0)
     with pytest.raises(ValueError):
         VoiceSettings(language="fr")
+
+
+@pytest.mark.asyncio
+async def test_ptt_release_transcribes_and_resets_mic(
+    voice_bridge: VoiceBridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reading = asyncio.Event()
+
+    class Microphone:
+        def __init__(self, name):
+            self.closed = asyncio.Event()
+            self.first = True
+
+        def start(self, loop):
+            pass
+
+        async def read(self):
+            if self.first:
+                self.first = False
+                return np.ones(4096, dtype=np.float32)
+            reading.set()
+            await self.closed.wait()
+            raise voice_audio.DeviceLost("Microphone disconnected.")
+
+        def close(self):
+            self.closed.set()
+
+    monkeypatch.setattr("dot.ui.voice_bridge.MicCapture", Microphone)
+    monkeypatch.setattr(voice_bridge, "_ensure_stt_ready", lambda: True)
+    process = AsyncMock(return_value=True)
+    monkeypatch.setattr(voice_bridge, "_process_utterance", process)
+    states = []
+    voice_bridge.updated.connect(lambda raw: states.append(json.loads(raw)))
+    voice_bridge.startPtt()
+    task = voice_bridge.mic_task
+    await asyncio.wait_for(reading.wait(), 2)
+    voice_bridge.stopPtt()
+    assert task is not None
+    await asyncio.wait_for(task, 2)
+    process.assert_awaited_once()
+    assert len(process.await_args.args[0]) == 4096
+    assert not states[-1]["listening"] and not states[-1]["pttActive"]
 
 
 def test_utterance_tracker_and_wake_phrase() -> None:
@@ -282,7 +324,7 @@ async def test_elevenlabs_streaming_voices_and_realtime_queue(
         def start(self, loop) -> None:
             pass
 
-        def push(self, arr: np.ndarray) -> None:
+        def push(self, arr: np.ndarray, on_started=None) -> None:
             pushed.append(arr)
 
         def finish(self) -> None:

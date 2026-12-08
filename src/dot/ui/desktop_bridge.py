@@ -1,8 +1,8 @@
 import asyncio
 import json
-import re
 import sqlite3
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -10,10 +10,9 @@ import httpx
 import psutil
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
-from dot.core.agent import direct_call, propose
+from dot.core.narration import progress_line
 from dot.platform.desktop import ShellCommandError, guard_paths, telemetry
-from dot.providers.client import ProviderError, build_messages
-from dot.providers.runtime import conversation
+from dot.providers.client import ProviderError
 from dot.security.permissions import (
     AccessMode,
     Blocked,
@@ -24,18 +23,6 @@ from dot.security.permissions import (
 )
 from dot.tools.registry import TOOLS, Context, validated
 from dot.ui.provider_bridge import ProviderBridge
-
-LOCAL_OUTPUT_TOOLS = frozenset(
-    {"read_file", "fetch_page", "clipboard_read", "list_files", "notes"}
-)
-_PSEUDO_TOOL_CALL = re.compile(
-    r"<\s*tool[ _]?call\b[^>]*>.*?</\s*tool[ _]?call\s*>",
-    re.IGNORECASE | re.DOTALL,
-)
-
-
-def _clean_reply(text: str) -> str:
-    return _PSEUDO_TOOL_CALL.sub("", text).strip()
 
 
 class DesktopBridge(QObject):
@@ -50,6 +37,7 @@ class DesktopBridge(QObject):
         super().__init__(providers)
         self.providers = providers
         self.hwnd = hwnd
+        self.announce: Callable[[str], Awaitable[None]] | None = None
         self.journal = providers.journal
         self.pending: tuple[str, asyncio.Future[bool]] | None = None
         self.task: asyncio.Task[None] | None = None
@@ -66,6 +54,8 @@ class DesktopBridge(QObject):
             self.journal,
             self.hwnd,
             self.appControlRequested.emit,
+            memory=self.providers.memory,
+            computer_use=self.providers.settings.computer_use,
         )
 
     @Slot(result=str)
@@ -76,6 +66,7 @@ class DesktopBridge(QObject):
                 "tools": {k: v.risk for k, v in TOOLS.items()},
                 "hotkey": self.hotkey,
                 "stopHotkey": self.providers.settings.stop_hotkey,
+                "computerUse": self.providers.settings.computer_use,
                 "audit": self.journal.recent(),
                 "history": self.journal.recent_messages(40),
             }
@@ -110,6 +101,17 @@ class DesktopBridge(QObject):
         except (ValueError, OSError):
             return "Could not update access mode."
 
+    @Slot(bool, result=str)
+    def setComputerUse(self, enabled: bool) -> str:
+        try:
+            flag = bool(enabled)
+            self.providers.persist(computer_use=flag)
+            msg = f"GUI Computer Use {'ON' if flag else 'OFF'}."
+            self.activity.emit("status", msg)
+            return msg
+        except (OSError, ValueError):
+            return "Could not update GUI Computer Use setting."
+
     @Slot()
     def tick(self) -> None:
         try:
@@ -142,8 +144,8 @@ class DesktopBridge(QObject):
             self.pending[1].set_result(allow)
 
     def cancel(self) -> None:
-        if self.task:
-            self.task.cancel()
+        if self.task is not None and self.task is self.providers.turn:
+            self.providers.stop()
         if self.pending:
             self.dismiss.emit(self.pending[0])
             self.pending[1].cancel()
@@ -158,120 +160,21 @@ class DesktopBridge(QObject):
     def stop(self) -> None:
         self.cancel()
         self.providers.stop()
+        self.providers.emit_stage(
+            {"phase": "stop", "label": "Stopped", "detail": "Emergency stop", "icon": "stop"}
+        )
         self.activity.emit("stop", "Emergency stop")
 
     @Slot(str)
     def submit(self, text: str) -> None:
         self.cancel()
-        self.providers.stop()
-        self.task = self.providers.launch(self.run_turn(text))
+        self.task = self.providers.start_turn(self.run_turn(text))
 
     async def run_turn(self, text: str) -> None:
         try:
-            if len(text) > 16000:
-                raise Blocked("Command exceeds the length limit.")
-            direct = direct_call(text)
-            profile = None
-            request = text[4:].strip() if text.startswith("/do ") else text.strip()
-            if direct:
-                calls = [direct]
-            else:
-                if not request:
-                    raise Blocked("Describe the desktop action after /do.")
-                profile = next(
-                    (
-                        p
-                        for p in self.providers.settings.providers
-                        if p.enabled and p.id == self.providers.settings.active
-                    ),
-                    None,
-                )
-                if not profile:
-                    raise Blocked(
-                        "Select an enabled provider to plan a desktop request, or use a direct command."
-                    )
-                reply, calls = await propose(profile, request, self.providers.history)
-                if not calls:
-                    answer = _clean_reply(reply) or "No action proposed."
-                    self.activity.emit("result", answer)
-                    self.journal.add_messages(
-                        [("user", "YOU", text), ("assistant", profile.name, answer)]
-                    )
-                    self.providers.record_turn(text, answer)
-            completed = []
-            local_outputs = []
-            observations: list[dict[str, Any]] = []
-            for name, args in calls:
-                # Yield between proposals so STOP can discard the remainder.
-                await asyncio.sleep(0)
-                result = await self.perform(text, name, args, direct is not None)
-                has_local_output = (
-                    name in LOCAL_OUTPUT_TOOLS and result.strip() != "Completed."
-                )
-                if has_local_output or not profile:
-                    self.activity.emit("result", result[:12000])
-                    local_outputs.append(result[:12000])
-                if name in {"system_info", "web_search", "shell", "windows"}:
-                    if name == "shell" and result.strip() == "Completed.":
-                        observations.append(
-                            {"tool": name, "data": {"status": "succeeded (exit code 0)"}}
-                        )
-                    else:
-                        snippet_text = result[:8000]
-                        try:
-                            parsed: Any = json.loads(snippet_text)
-                        except ValueError:
-                            parsed = snippet_text
-                        observations.append({"tool": name, "data": parsed})
-                completed.append(name)
-            if completed:
-                rows: list[tuple[str, str, str]] = [("user", "YOU", text)]
-                if local_outputs:
-                    rows.append(
-                        ("desktop", "DOT · Desktop", "\n".join(local_outputs)[:12000])
-                    )
-                self.journal.add_messages(rows)
-            if profile and completed:
-                prompt = (
-                    "Reply concisely and directly in the user's language (default English, Tanglish, or Tamil matching the user; another language only if the user used it). "
-                    "Use clean Markdown where helpful. Every tool in `Completed tools` executed and succeeded without error (if `shell` ran, it exited with code 0). "
-                    "Confirm the completed action directly — never tell the user to check their screen or claim you cannot confirm whether a succeeded launch/action worked. "
-                    "NEVER emit raw `<tool call>`, `<name>`, `<parameters>`, or pseudo-tool XML/JSON blocks in your text reply.\n"
-                    + (
-                        "Verified observations (JSON): "
-                        + json.dumps(observations, ensure_ascii=False)
-                        + "\nRely strictly on these verified values (prefer recent live search facts/dates over older training knowledge) and cite concise source titles where relevant."
-                        if observations
-                        else "Detailed local data outputs (files, notes, webpage text) remain displayed only in the local console; acknowledge the completed action clearly without inventing unseen text."
-                    )
-                    + "\nCompleted tools (succeeded): "
-                    + json.dumps(completed)
-                    + "\nUser request: "
-                    + request
-                )
-                answer = ""
-                async for _, chunk in conversation(
-                    [profile], build_messages(self.providers.history, prompt)
-                ):
-                    if chunk.kind == "text":
-                        answer += chunk.text
-                    if len(answer) > 8192:
-                        break
-                answer = _clean_reply(answer)
-                if answer:
-                    self.activity.emit("result", answer)
-                    self.journal.add_message("assistant", profile.name, answer)
-                    self.providers.record_turn(text, answer)
-                else:
-                    fallback = f"Completed actions: {', '.join(completed)}."
-                    if not local_outputs:
-                        self.activity.emit("result", fallback)
-                        self.journal.add_message("desktop", "DOT · Desktop", fallback)
-                    self.providers.record_turn(text, fallback)
-            elif completed:
-                self.providers.record_turn(
-                    text, f"Completed actions: {', '.join(completed)}."
-                )
+            await self.providers.run_graph(
+                text, self.activity.emit, self.perform, hwnd=self.hwnd
+            )
         except (
             ValueError,
             OSError,
@@ -290,12 +193,63 @@ class DesktopBridge(QObject):
                 else "Desktop request failed. Check the arguments, provider and tool log.",
             )
         finally:
-            if self.task == asyncio.current_task():
+            task = asyncio.current_task()
+            if (
+                task is not None
+                and not task.cancelling()
+                and task is self.task
+                and task is self.providers.turn
+            ):
+                self.providers.emit_stage(
+                    {
+                        "phase": "idle",
+                        "label": "Standby",
+                        "detail": "Ready for command",
+                        "icon": "idle",
+                    }
+                )
                 self.activity.emit("idle", "")
+                if self.providers.settings.memory.auto_reflect:
+                    self.providers.launch(self.providers._maybe_auto_reflect())
+
+    @staticmethod
+    def _tool_visual(name: str) -> tuple[str, str]:
+        if name == "screen_look":
+            return "screen", "screen"
+        if name in {"mouse_control", "mouse_drag"}:
+            return "gui", "mouse"
+        if name == "keyboard_control":
+            return "gui", "keyboard"
+        if name in {"web_search", "fetch_page", "open_url"}:
+            return "web", "web"
+        if name in {
+            "list_files",
+            "read_file",
+            "create_file",
+            "move_file",
+            "copy_file",
+            "delete_file",
+            "open_folder",
+            "open_file",
+        }:
+            return "tool", "file"
+        if name in {
+            "remember",
+            "recall",
+            "forget",
+            "save_instruction",
+            "record_lesson",
+            "list_skills",
+            "read_skill",
+            "save_skill",
+        }:
+            return "tool", "memory"
+        return "tool", "tool"
 
     async def perform(
         self, request: str, name: str, args: dict[str, Any], direct: bool
     ) -> str:
+        generation = self.providers.turn_generation
         ident = self.journal.begin(
             name if name in TOOLS else "unknown",
             {k: v for k, v in args.items() if k in TOOLS[name].fields}
@@ -307,9 +261,16 @@ class DesktopBridge(QObject):
             ctx = self.context
             values = validated(name, args, ctx)
             tool = TOOLS[name]
+            minimum = tool.risk
+            if name == "open_app" and values["app"].casefold() not in {
+                "whatsapp",
+                "notepad",
+                "calculator",
+            }:
+                minimum = Risk.CONFIRM
             paths = [Path(v) for k, v in values.items() if k in {"path", "destination"}]
             risk, reason = evaluate_policy(
-                ctx.permissions, name, tool.risk, direct, paths
+                ctx.permissions, name, minimum, direct, paths
             )
             if risk == Risk.BLOCKED:
                 raise Blocked(reason or "This tool is blocked.")
@@ -319,6 +280,15 @@ class DesktopBridge(QObject):
                 if k in {"path", "destination"} and Path(v).exists()
             }
             if risk == Risk.CONFIRM:
+                self.providers.emit_stage(
+                    {
+                        "phase": "approval",
+                        "label": "Awaiting Approval",
+                        "detail": f"Confirm {name}",
+                        "icon": "approval",
+                        "tool": name,
+                    }
+                )
                 future = asyncio.get_running_loop().create_future()
                 self.pending = (ident, future)
                 payload: dict[str, Any] = {
@@ -342,11 +312,48 @@ class DesktopBridge(QObject):
                     if self.pending and self.pending[0] == ident:
                         self.pending = None
                     self.dismiss.emit(ident)
+            if generation != self.providers.turn_generation:
+                raise asyncio.CancelledError()
+            line = progress_line(request, name, values)
+            phase, icon = self._tool_visual(name)
+            detail = line
+            if name == "mouse_control":
+                detail = f"{values['action'].replace('_', ' ').title()} ({values['x']}, {values['y']})"
+            elif name == "mouse_drag":
+                detail = f"Drag ({values['start_x']}, {values['start_y']}) → ({values['end_x']}, {values['end_y']})"
+            elif name == "keyboard_control":
+                detail = (
+                    f"Press {values['value']}"
+                    if values["action"] == "press"
+                    else f"Type {len(values['value'])} char(s)"
+                )
+            self.providers.emit_stage(
+                {
+                    "phase": phase,
+                    "label": name.replace("_", " ").title(),
+                    "detail": detail,
+                    "icon": icon,
+                    "tool": name,
+                }
+            )
+            self.activity.emit("progress", line)
+            if self.announce:
+                await self.announce(line)
+            if generation != self.providers.turn_generation:
+                raise asyncio.CancelledError()
             fresh = self.context
+
+            def check_current() -> None:
+                if generation != self.providers.turn_generation:
+                    raise asyncio.CancelledError()
+                if fresh.permissions != self.providers.settings.permissions:
+                    raise Blocked("Permissions changed.")
+
+            fresh.check_current = check_current
             with guard_paths(paths, name not in {"move_file", "delete_file"}):
                 fresh_values = validated(name, args, fresh)
                 fresh_risk, _ = evaluate_policy(
-                    fresh.permissions, name, tool.risk, direct, paths
+                    fresh.permissions, name, minimum, direct, paths
                 )
                 if (
                     fresh.permissions != ctx.permissions
@@ -360,10 +367,63 @@ class DesktopBridge(QObject):
                         raise Blocked("Target changed. Request the action again.")
                 result = await tool.run(values, fresh)
             outcome = "approved and completed" if risk == Risk.CONFIRM else "completed"
+            if name in {"remember", "save_instruction", "record_lesson", "save_skill"}:
+                kind_map = {
+                    "remember": "memory",
+                    "save_instruction": "instruction",
+                    "record_lesson": "lesson",
+                    "save_skill": "skill",
+                }
+                self.providers.emit_stage(
+                    {
+                        "phase": "memory",
+                        "label": "Memory Updated",
+                        "detail": result[:160],
+                        "icon": "memory",
+                        "tool": name,
+                        "memoryEvent": True,
+                        "memoryKind": kind_map[name],
+                        "memoryText": result[:200],
+                    }
+                )
             return result
-        except Blocked:
+        except Blocked as exc:
             if outcome == "failed":
                 outcome = "blocked"
+            if self.providers.settings.memory.auto_learn:
+                lesson = self.providers.memory.store.observe_tool_outcome(
+                    name, args, success=False, error=str(exc)
+                )
+                if lesson is not None:
+                    self.providers.emit_stage(
+                        {
+                            "phase": "memory",
+                            "label": "Self-Improvement Learned",
+                            "detail": lesson.improvement,
+                            "icon": "memory",
+                            "memoryEvent": True,
+                            "memoryKind": "lesson",
+                            "memoryText": f"When: {lesson.situation} → {lesson.improvement}",
+                        }
+                    )
+            raise
+        except (ShellCommandError, OSError) as exc:
+            if self.providers.settings.memory.auto_learn:
+                lesson = self.providers.memory.store.observe_tool_outcome(
+                    name, args, success=False, error=str(exc)
+                )
+                if lesson is not None:
+                    self.providers.emit_stage(
+                        {
+                            "phase": "memory",
+                            "label": "Self-Improvement Learned",
+                            "detail": lesson.improvement,
+                            "icon": "memory",
+                            "memoryEvent": True,
+                            "memoryKind": "lesson",
+                            "memoryText": f"When: {lesson.situation} → {lesson.improvement}",
+                        }
+                    )
             raise
         except asyncio.CancelledError:
             outcome = "stopped"

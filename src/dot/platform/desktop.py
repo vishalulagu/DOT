@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Any
 
 import psutil
+import pythoncom
+import pywintypes
+import win32com.client
 import win32con
 import win32file
 import win32gui
@@ -34,7 +37,7 @@ _KEYS: dict[str, int] = {
     "escape": win32con.VK_ESCAPE,
     "space": win32con.VK_SPACE,
     **{f"f{n}": getattr(win32con, f"VK_F{n}") for n in range(1, 13)},
-    **{chr(c): c for c in range(ord("A"), ord("Z") + 1)},
+    **{chr(c).lower(): c for c in range(ord("A"), ord("Z") + 1)},
     **{chr(c): c for c in range(ord("0"), ord("9") + 1)},
 }
 
@@ -103,6 +106,28 @@ def open_app(name: str) -> None:
         subprocess.Popen([str(SYSTEM / "calc.exe")], cwd=SYSTEM)
     else:
         raise Blocked("Unsupported application.")
+
+
+def installed_app_target(name: str) -> str:
+    """Resolve a display name against Windows' registered AppsFolder entries."""
+    pythoncom.CoInitialize()
+    try:
+        folder = win32com.client.Dispatch("Shell.Application").NameSpace("shell:AppsFolder")
+        matches = {
+            str(app_id)
+            for item in folder.Items()
+            if item.Name.casefold() == name.casefold()
+            if (app_id := item.ExtendedProperty("System.AppUserModel.ID"))
+        }
+    except (pywintypes.com_error, AttributeError) as exc:
+        raise Blocked("The Windows app list is unavailable.") from exc
+    finally:
+        pythoncom.CoUninitialize()
+    if not matches:
+        raise Blocked(f"Windows couldn't find an installed app named {name}.")
+    if len(matches) > 1:
+        raise Blocked(f"Multiple installed apps match {name}. Use a distinct Start menu name.")
+    return "shell:AppsFolder\\" + matches.pop()
 
 
 def find_windows(editors_only: bool = False) -> dict[int, str]:
@@ -204,6 +229,10 @@ COMMANDS = {
 }
 
 
+class ShellCommandError(RuntimeError):
+    """A command ran and reported failure."""
+
+
 async def run_shell(kind: str, script: str) -> str:
     if kind == "cmd":
         exe = SYSTEM / "cmd.exe"
@@ -226,8 +255,9 @@ async def run_shell(kind: str, script: str) -> str:
         stdout = raw_out.decode(errors="replace").strip()
         stderr = raw_err.decode(errors="replace").strip()
         if process.returncode != 0:
-            detail = stderr or stdout or f"Command exited with code {process.returncode}."
-            return detail[:8000]
+            detail = stderr or stdout
+            message = f"Command exited with code {process.returncode}."
+            raise ShellCommandError(f"{message}\n{detail[:8000]}" if detail else message)
         return (stdout or stderr or "Completed.")[:8000]
     finally:
         if process.returncode is None:

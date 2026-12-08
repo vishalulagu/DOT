@@ -18,13 +18,14 @@ PRESETS = {
     "nim": ("NVIDIA NIM", "https://integrate.api.nvidia.com/v1", ""),
     "openrouter": ("OpenRouter", "https://openrouter.ai/api/v1", ""),
     "groq": ("Groq", "https://api.groq.com/openai/v1", ""),
+    "chatgpt_auth": ("ChatGPT Auth", "https://api.openai.com/v1", "gpt-5"),
 }
 
 
 class Profile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     id: str = Field(
-        pattern=r"^(openai|gemini|anthropic|nim|openrouter|groq|custom-[a-f0-9]{32})$"
+        pattern=r"^(openai|chatgpt_auth|gemini|anthropic|nim|openrouter|groq|custom-[a-f0-9]{32})$"
     )
     name: str = Field(min_length=1, max_length=80)
     url: str = Field(max_length=512)
@@ -41,6 +42,7 @@ class Profile(BaseModel):
             url.username is not None
             or url.password is not None
             or not url.hostname
+            or url.port == 0
             or url.query
             or url.fragment
             or "\\" in self.url
