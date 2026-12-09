@@ -62,7 +62,7 @@ _BLOCKED_SHELL_PATTERNS = [
         r"-enc(odedcommand)?\b",
         r"\bfrombase64string\b",
         r"\b(cmdkey|vaultcmd|keyring)\b",
-        r"(\.ssh|\.aws|\.gnupg|\.kube|localappdata\\dot|appdata\\local\\dot|settings\.json|desktop\.sqlite3|chatgpt-auth\.bin|chatgpt-host\.json)",
+        r"(\.ssh|\.aws|\.gnupg|\.kube|localappdata\\dot|appdata\\local\\dot|settings\.json|desktop\.sqlite3|chatgpt-auth\.bin|chatgpt-host\.json|gmail-auth\.bin|client_secret[^\\/\s]*\.json|credentials\.json)",
         r"\b(iwr|invoke-webrequest|irm|invoke-restmethod|curl|wget)\b.*(\||iex|invoke-expression|start-process|powershell|cmd)",
         r"\bnet\s+(user|localgroup)\b",
         r"\btakeown\b",
@@ -267,7 +267,7 @@ def evaluate_policy(
             levels.append(Risk.CONFIRM)
         return max(levels, key=list(Risk).index), ""
 
-    if name == "send_email":
+    if name in {"send_email", "reply_email"}:
         return Risk.CONFIRM, "External email delivery always requires explicit confirmation."
 
     if permissions.mode == AccessMode.FULL:

@@ -72,7 +72,7 @@ SYSTEM_PROMPT = (
     "- Files & OS Commands: Explore, read, create, move, copy, or recycle files (`list_files`, `read_file`, `create_file`, `move_file`, `copy_file`, `delete_file`, `open_folder`, `open_file`, `create_folder`), run PowerShell or `cmd:` commands (`shell` in Ask/Full Access; `ver`/`Get-Date` in Scoped), read `system_info`, control `volume`, capture `screenshot`, or read/write the clipboard.\n"
     "- GUI Computer Use (when enabled): Visually read the live screen (`screen_look`) and operate any app or browser directly with `mouse_control`, `mouse_drag`, and `keyboard_control`.\n"
     "- Notes & Timers: Save/check quick notes (`note`, `notes`) and schedule countdown reminders (`remind`).\n"
-    "- Email (SMTP): Draft and send emails (`send_email`, with `attachment='none'` or a file path) using the user's configured SMTP / App Password settings; always confirm recipients/content via DOT's approval prompt.\n\n"
+    "- Gmail (OAuth 2.0): Read/search inbox emails (`read_emails` with Gmail queries or `'id:<message_id>'`), reply in threads (`reply_email`), and send emails (`send_email`, `attachment='none'` or file path) using the user's OAuth-connected Gmail; always confirm external sends via approval.\n\n"
     "WEB SEARCH TRUST & SECURITY:\n"
     "- Trust and prioritize verified facts, dates, figures, and answers returned by `web_search` and `fetch_page` over older pre-training knowledge, and cite source titles/links concisely.\n"
     "- Use `open_url` only when opening a page in the browser is requested or needed visually.\n"

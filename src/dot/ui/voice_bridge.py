@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sqlite3
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from PySide6.QtCore import QObject, Signal, Slot
@@ -24,6 +25,16 @@ from dot.voice.audio import (
     list_devices,
     play_pcm,
     resample_pcm,
+)
+from dot.voice.live import (
+    GEMINI_LIVE_MODELS,
+    GEMINI_VOICES,
+    OPENAI_REALTIME_MODELS,
+    OPENAI_VOICES,
+    LiveCallbacks,
+    LiveVoiceError,
+    LiveVoiceSession,
+    resolve_live_target,
 )
 from dot.voice.stt import (
     ModelNotInstalled,
@@ -50,6 +61,9 @@ from dot.voice.tts import (
     synthesize,
 )
 
+if TYPE_CHECKING:
+    from dot.ui.desktop_bridge import DesktopBridge
+
 
 @dataclass
 class NarratedLine:
@@ -67,14 +81,24 @@ class VoiceBridge(QObject):
     amplitudeChanged = Signal(float)
     transcriptReady = Signal(str, str)
     statusChanged = Signal(str)
+    liveEvent = Signal(str)
 
-    def __init__(self, providers: ProviderBridge, parent: QObject) -> None:
+    def __init__(
+        self,
+        providers: ProviderBridge,
+        parent: QObject,
+        *,
+        desktop: DesktopBridge | None = None,
+    ) -> None:
         super().__init__(parent)
         self.providers = providers
+        self.desktop = desktop
         self.ptt_hotkey = False
         self.mic_task: asyncio.Task[None] | None = None
         self.speak_task: asyncio.Task[None] | None = None
         self.download_task: asyncio.Task[None] | None = None
+        self.live_task: asyncio.Task[None] | None = None
+        self.live_session: LiveVoiceSession | None = None
         self.speak_cancel = asyncio.Event()
         self.capture: MicCapture | None = None
         self.mic_enabled = False
@@ -87,6 +111,14 @@ class VoiceBridge(QObject):
         self.elevenlabs_voices: list[VoiceOption] = []
         self.speak_queue: asyncio.Queue[str | NarratedLine | None] | None = None
         self.narrating = False
+
+    def is_live_active(self) -> bool:
+        return bool(
+            self.live_session is not None and not self.live_session.stopped.is_set()
+        )
+
+    def _emit_live(self, kind: str, **payload: Any) -> None:
+        self.liveEvent.emit(json.dumps({"type": kind, **payload}, ensure_ascii=False))
 
     @property
     def voice_settings(self) -> VoiceSettings:
@@ -135,16 +167,34 @@ class VoiceBridge(QObject):
 
     def _wake_ready(self) -> tuple[bool, str]:
         cfg = self.voice_settings
+        phrase = cfg.wake_phrase or "Hey DOT"
         if not cfg.wake_word:
-            return False, "Wake word off — use Mic toggle or Push-to-Talk."
+            return False, "Wake word off — use Mic toggle, Live Voice, or Push-to-Talk."
         if not is_model_cached(cfg.stt_model):
             return (
                 False,
-                f"Hey DOT unavailable until Whisper '{cfg.stt_model}' is downloaded; use Push-to-Talk.",
+                f"{phrase} unavailable until Whisper '{cfg.stt_model}' is downloaded; use Push-to-Talk.",
             )
         if not list_devices().inputs:
-            return False, "Hey DOT unavailable without a microphone; use typed input."
-        return True, f"Hey DOT active (local '{cfg.stt_model}'); Push-to-Talk ready."
+            return False, f"{phrase} unavailable without a microphone; use typed input."
+        return True, f"{phrase} active (local '{cfg.stt_model}'); Push-to-Talk ready."
+
+    def _live_target_summary(self) -> dict[str, str]:
+        try:
+            target = resolve_live_target(self.providers.settings)
+            return {
+                "engine": target.engine,
+                "model": target.model,
+                "voice": target.voice,
+                "label": target.label,
+            }
+        except LiveVoiceError as exc:
+            return {
+                "engine": self.voice_settings.live_engine,
+                "model": self.voice_settings.live_model,
+                "voice": self.voice_settings.live_voice,
+                "label": str(exc),
+            }
 
     @Slot()
     def refresh(self) -> None:
@@ -177,6 +227,14 @@ class VoiceBridge(QObject):
                 self.mic_enabled or (self.mic_task is not None and not self.mic_task.done())
             ),
             "pttActive": self.ptt_active,
+            "liveActive": self.is_live_active(),
+            "liveTarget": self._live_target_summary(),
+            "liveOptions": {
+                "geminiModels": list(GEMINI_LIVE_MODELS),
+                "openaiModels": list(OPENAI_REALTIME_MODELS),
+                "geminiVoices": list(GEMINI_VOICES),
+                "openaiVoices": list(OPENAI_VOICES),
+            },
         }
         self.updated.emit(json.dumps(payload))
 
@@ -311,7 +369,9 @@ class VoiceBridge(QObject):
 
     @Slot()
     def bargeIn(self) -> None:
-        """Immediately stop TTS playback when user speaks or types."""
+        """Immediately stop TTS playback (or active live AI speech) when user speaks or types."""
+        if self.live_session is not None and self.live_session.state == "Speaking":
+            self.live_session.interrupt()
         self.speak_cancel.set()
         self.narrating = False
         if self.speak_queue is not None:
@@ -324,15 +384,309 @@ class VoiceBridge(QObject):
             self.speak_task.cancel()
         self._resume_mic_for_tts()
         self.amplitudeChanged.emit(0.0)
-        if self.state == "Speaking":
+        if self.state == "Speaking" and not self.is_live_active():
             self._emit_state(self._idle_or_listening())
 
     @Slot()
     def stopAll(self, *, keep_mic: bool = False) -> None:
         if not keep_mic:
+            self.stopLive()
             self.stopListening(manual=True)
         self.bargeIn()
-        self._emit_state(self._idle_or_listening())
+        if not self.is_live_active():
+            self._emit_state(self._idle_or_listening())
+
+    @Slot(bool)
+    def startLive(self, wake_standby: bool = False) -> None:
+        """Start ChatGPT-style real-time live voice conversation."""
+        if self.is_live_active():
+            return
+        cfg = self.voice_settings
+        if not list_devices().inputs:
+            msg = "No microphone detected. Connect a microphone to start Live Voice."
+            self._emit_live("error", text=msg)
+            self.statusChanged.emit(msg)
+            return
+        try:
+            target = resolve_live_target(self.providers.settings)
+        except LiveVoiceError as exc:
+            self._emit_live("error", text=str(exc))
+            self.statusChanged.emit(str(exc))
+            return
+        if wake_standby and not is_model_cached(cfg.stt_model):
+            msg = (
+                f"Download Whisper '{cfg.stt_model}' in Settings → Voice to use '{cfg.wake_phrase}' wake standby, "
+                "or start Live Voice directly."
+            )
+            self._emit_live("error", text=msg)
+            self.statusChanged.emit(msg)
+            return
+        if target.engine == "universal" and not is_model_cached(cfg.stt_model):
+            msg = (
+                f"Save a Gemini/OpenAI API key for direct Live Audio, or download Whisper '{cfg.stt_model}' "
+                "in Settings → Voice for Universal Live mode."
+            )
+            self._emit_live("error", text=msg)
+            self.statusChanged.emit(msg)
+            return
+
+        self.stopListening(manual=True)
+        self.bargeIn()
+
+        in_name = (cfg.input_device or default_device_name("input")).casefold()
+        out_name = (cfg.output_device or default_device_name("output")).casefold()
+        bt_conflict = bool(
+            in_name
+            and any(tok in in_name for tok in ("headset", "hands-free", "bth"))
+            and out_name != in_name
+        )
+
+        session_ref: list[LiveVoiceSession] = []
+
+        async def execute_tool(name: str, args: dict[str, Any]) -> str:
+            if self.desktop is None:
+                raise RuntimeError("Desktop tool bridge is unavailable.")
+            if name != "delegate_task":
+                return await self.desktop.perform("live voice", name, args, False)
+            goal = str(args.get("goal", "")).strip()
+            context = str(args.get("context", "")).strip()
+            if not goal:
+                raise ValueError("delegate_task requires a non-empty 'goal'.")
+            prompt = f"{goal}\n\nVoice context: {context}" if context else goal
+            results: list[str] = []
+            text_parts: list[str] = []
+            actions_taken: list[str] = []
+            self.desktop.cancel()
+            self._emit_live("status", text=f"Main agent running: {goal[:60]}")
+
+            def emit(kind: str, value: str) -> None:
+                if kind == "result" and value:
+                    results.append(value)
+                elif kind == "text" and value:
+                    text_parts.append(value)
+                elif kind == "progress" and value:
+                    self._emit_live("status", text=value)
+
+            async def tracked_perform(
+                request: str, tool_name: str, tool_args: dict[str, Any], direct: bool
+            ) -> str:
+                assert self.desktop is not None
+                actions_taken.append(tool_name)
+                self._emit_live("tool", phase="running", name=tool_name, detail=goal[:80])
+                return await self.desktop.perform(request, tool_name, tool_args, direct)
+
+            try:
+                await self.providers.run_graph(
+                    prompt, emit, tracked_perform, hwnd=self.desktop.hwnd
+                )
+            except asyncio.CancelledError:
+                self.desktop.cancel()
+                self.providers.stop()
+                raise
+            finally:
+                self.providers.emit_stage(
+                    {
+                        "phase": "idle",
+                        "label": "Standby",
+                        "detail": "Live Voice active",
+                        "icon": "idle",
+                    }
+                )
+            report = (
+                "\n".join(results).strip()
+                or "".join(text_parts).strip()
+                or "Completed."
+            )
+            self.desktop.activity.emit("result", report)
+            return json.dumps(
+                {
+                    "status": "completed",
+                    "goal": goal,
+                    "actions_taken": actions_taken,
+                    "report": report,
+                },
+                ensure_ascii=False,
+            )
+
+        async def run_universal_turn(
+            text: str,
+            cancel: asyncio.Event,
+            _speak_piece: Any,
+        ) -> str:
+            reply_buf: list[str] = []
+            result_buf: list[str] = []
+
+            def emit(kind: str, val: str) -> None:
+                if kind == "text":
+                    reply_buf.append(val)
+                elif kind == "result" and val:
+                    result_buf.append(val)
+                elif kind == "progress" and val:
+                    self._emit_live("status", text=val)
+
+            perform = (
+                self.desktop.perform
+                if self.desktop is not None and self.voice_settings.live_tools
+                else None
+            )
+            hwnd = self.desktop.hwnd if self.desktop is not None else 0
+            await self.providers.run_graph(text, emit, perform, hwnd=hwnd)
+            if cancel.is_set():
+                return ""
+            answer = "".join(reply_buf).strip() or "\n".join(result_buf).strip()
+            if not answer or not self.voice_settings.tts_enabled:
+                return answer
+            session = session_ref[0] if session_ref else None
+            if session is None:
+                return answer
+            parts = [
+                p.strip()
+                for p in re.split(r"(?<=[.!?])\s+|\n+", answer)
+                if p.strip()
+            ]
+            for part in parts or [answer]:
+                if cancel.is_set() or session.stopped.is_set():
+                    break
+                if self._prefer_elevenlabs():
+                    key = await asyncio.to_thread(read_elevenlabs_key)
+                    if key:
+                        need_tamil = has_tamil(part) or cfg.language == "ta"
+                        vid = resolve_elevenlabs_voice(
+                            cfg.tts_voice, need_tamil, cfg.elevenlabs_voice_id
+                        )
+                        model_id = (
+                            "eleven_multilingual_v2"
+                            if need_tamil and cfg.elevenlabs_model == "eleven_flash_v2_5"
+                            else cfg.elevenlabs_model
+                        )
+                        async for pcm in stream_elevenlabs_pcm(
+                            part, vid, model_id, cfg.tts_speed, key, cancel
+                        ):
+                            if cancel.is_set():
+                                break
+                            await session.push_universal_audio(pcm, ELEVENLABS_RATE)
+                        continue
+                samples, rate, _eng, _note = await synthesize(part, self.voice_settings)
+                if not cancel.is_set() and len(samples):
+                    await session.push_universal_audio(samples, rate)
+            return answer
+
+        def save_turn(user_text: str, author: str, assistant_text: str) -> None:
+            try:
+                self.providers.journal.add_messages(
+                    [
+                        ("user", "YOU", user_text),
+                        ("assistant", author or "DOT · Live", assistant_text),
+                    ]
+                )
+            except sqlite3.Error:
+                return
+
+        def on_ended() -> None:
+            if session_ref and self.live_session is session_ref[0]:
+                self.live_session = None
+            self.live_task = None
+            self._emit_live("ended")
+            self._emit_state(self._idle_or_listening())
+            self.refresh()
+
+        def on_state(st: str) -> None:
+            self._emit_state("Listening" if st == "Standby" else st)
+            self._emit_live("state", state=st)
+
+        def on_amplitude(amp: float) -> None:
+            self.amplitudeChanged.emit(amp)
+            self._emit_live("amplitude", value=amp)
+
+        def on_status(msg: str) -> None:
+            self.statusChanged.emit(msg)
+            self._emit_live("status", text=msg)
+
+        def on_error(msg: str) -> None:
+            self._emit_live("error", text=msg)
+            self.statusChanged.emit(msg)
+
+        callbacks = LiveCallbacks(
+            on_state=on_state,
+            on_amplitude=on_amplitude,
+            on_silence_progress=lambda p: self._emit_live("silence", progress=p),
+            on_transcript=lambda role, txt, final: self._emit_live(
+                "transcript", role=role, text=txt, final=final
+            ),
+            on_tool=lambda phase, name, detail: self._emit_live(
+                "tool", phase=phase, name=name, detail=detail
+            ),
+            on_status=on_status,
+            on_error=on_error,
+            on_ended=on_ended,
+            execute_tool=execute_tool,
+            run_universal_turn=run_universal_turn,
+            save_turn=save_turn,
+        )
+
+        session = LiveVoiceSession(
+            target,
+            cfg,
+            callbacks,
+            allow_gui=self.providers.settings.computer_use,
+            full_duplex=not bt_conflict,
+            wake_standby=wake_standby,
+        )
+        session_ref.append(session)
+        self.live_session = session
+        self._emit_live(
+            "started",
+            engine=target.engine,
+            model=target.model,
+            voice=target.voice,
+            label=target.label,
+            standby=wake_standby,
+            wakePhrase=cfg.wake_phrase or "Hey DOT",
+            silenceMs=cfg.silence_timeout_ms,
+        )
+        self.live_task = self.providers.launch(session.run())
+        self.refresh()
+
+    @Slot()
+    def stopLive(self) -> None:
+        session = self.live_session
+        if session is not None:
+            session.stopped.set()
+            session.play_cancel.set()
+            if session.capture is not None:
+                session.capture.close()
+                session.capture = None
+            if session.player is not None:
+                session.player.clear()
+                session.player.close()
+                session.player = None
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                self.providers.launch(session.shutdown())
+            self.live_session = None
+        if self.live_task and not self.live_task.done():
+            self.live_task.cancel()
+        self.live_task = None
+        self.refresh()
+
+    @Slot(bool)
+    def setLiveMuted(self, muted: bool) -> None:
+        if self.live_session is not None:
+            self.live_session.set_muted(bool(muted))
+            self._emit_live("muted", value=bool(muted))
+
+    @Slot()
+    def interruptLive(self) -> None:
+        if self.live_session is not None:
+            self.live_session.interrupt()
+
+    @Slot(str)
+    def sendLiveText(self, text: str) -> None:
+        if self.live_session is not None and text.strip():
+            self.providers.launch(self.live_session.send_text(text.strip()))
 
     def stopListening(self, *, manual: bool = True) -> None:
         if manual:
@@ -396,7 +750,11 @@ class VoiceBridge(QObject):
 
     async def _listen_loop(self) -> None:
         cfg = self.voice_settings
-        tracker = UtteranceTracker(silence_blocks=16 if cfg.realtime_voice else 24)
+        tracker = UtteranceTracker(
+            silence_blocks=max(16, round(cfg.silence_timeout_ms / 32))
+            if cfg.realtime_voice
+            else 24
+        )
         wake_ok, wake_note = self._wake_ready()
         if cfg.wake_word and not wake_ok:
             self.statusChanged.emit(wake_note)
@@ -420,11 +778,12 @@ class VoiceBridge(QObject):
                     open_failures = 0
                     if self.state not in {"Speaking", "Thinking"}:
                         self._emit_state("Listening")
+                    phrase = cfg.wake_phrase or "Hey DOT"
                     if cfg.wake_word and wake_ok:
-                        self.statusChanged.emit("Listening for 'Hey DOT'...")
+                        self.statusChanged.emit(f"Listening for '{phrase}'...")
                     else:
                         self.statusChanged.emit(
-                            "Listening — speak and pause to auto-send."
+                            f"Listening — speak and pause ({cfg.silence_timeout_ms / 1000:.1f}s) to auto-send."
                         )
                     self.refresh()
                     while self.mic_enabled and not self.mic_stopping:
@@ -459,15 +818,17 @@ class VoiceBridge(QObject):
                             if not matched:
                                 if result.text:
                                     self.statusChanged.emit(
-                                        f"Waiting for 'Hey DOT' (heard: {result.text[:40]})"
+                                        f"Waiting for '{phrase}' (heard: {result.text[:40]})"
                                     )
                                 continue
                             if not cmd:
-                                awake = True
+                                self.mic_enabled = False
+                                self.mic_stopping = False
                                 self.statusChanged.emit(
-                                    "Hey DOT heard — speak your command."
+                                    f"{phrase} heard — activating Live Voice..."
                                 )
-                                continue
+                                asyncio.get_running_loop().call_soon(self.startLive, False)
+                                return
                             self._emit_state("Thinking")
                             self.transcriptReady.emit(cmd, result.language)
                             awake = False
@@ -604,7 +965,11 @@ class VoiceBridge(QObject):
         )
 
     async def announce_action(self, text: str) -> None:
-        if not self.voice_settings.tts_enabled or not clean_speech_text(text):
+        if (
+            self.is_live_active()
+            or not self.voice_settings.tts_enabled
+            or not clean_speech_text(text)
+        ):
             return
         if (
             not self.narrating
@@ -782,9 +1147,10 @@ class VoiceBridge(QObject):
                     if on_started is not None:
                         on_started()
                     continue
-                if narration and player is not None:
-                    # A long tool or approval can leave minutes between lines.
-                    # Release the device cleanly between cues.
+                if isinstance(item, NarratedLine) and player is not None:
+                    # A long tool or approval can leave minutes between cues;
+                    # release the device cleanly after each narrated tool step,
+                    # while keeping final reply sentences gapless on one stream.
                     player.finish()
                     await player.wait_finished()
                     player = None

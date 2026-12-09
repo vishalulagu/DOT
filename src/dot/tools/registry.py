@@ -12,7 +12,6 @@ from PySide6.QtCore import QBuffer, QIODevice, QProcess, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication
 
-from dot.config.settings import EmailSettings
 from dot.core.memory import MemoryManager
 from dot.platform import desktop, gui
 from dot.security.audit import Journal
@@ -23,10 +22,14 @@ from dot.security.permissions import (
     scoped,
     validate_shell_command,
 )
-from dot.tools.email_sender import (
+from dot.tools.gmail_auth import (
+    GmailAuthStore,
     parse_recipients,
-    send_smtp_email,
+    read_emails,
+    reply_gmail_email,
+    send_gmail_email,
     validate_header_text,
+    validate_message_id,
 )
 from dot.tools.web import fetch, public_url, search_web
 
@@ -296,11 +299,26 @@ TOOLS = {
             value="text",
         ),
         tool(
+            "read_emails",
+            "Read or search Gmail inbox via Google OAuth (e.g. query='in:inbox', 'is:unread', 'from:alice@example.com', or 'id:<message_id>' for full body).",
+            Risk.SAFE,
+            query="text",
+            limit="int",
+        ),
+        tool(
             "send_email",
-            "Send an email via the user's configured SMTP / App Password account. Pass attachment='none' when no file is attached.",
+            "Send an email via the user's OAuth-connected Gmail account. Pass attachment='none' when no file is attached.",
             Risk.CONFIRM,
             to="text",
             subject="text",
+            body="text",
+            attachment="text",
+        ),
+        tool(
+            "reply_email",
+            "Reply inside an existing Gmail thread by message_id (from read_emails). Pass attachment='none' when no file is attached.",
+            Risk.CONFIRM,
+            message_id="text",
             body="text",
             attachment="text",
         ),
@@ -321,7 +339,7 @@ class Context:
     check_current: Callable[[], None] | None = None
     memory: MemoryManager | None = None
     computer_use: bool = False
-    email: EmailSettings | None = None
+    gmail_auth: GmailAuthStore | None = None
 
 
 def validated(name: str, args: dict[str, Any], ctx: Context) -> dict[str, Any]:
@@ -376,11 +394,27 @@ def validated(name: str, args: dict[str, Any], ctx: Context) -> dict[str, Any]:
         gui.model_to_physical(args["end_x"], args["end_y"])
     if name == "keyboard_control" and args["action"] == "press":
         gui.parse_key_combo(args["value"])
+    if name == "read_emails":
+        resolved["query"] = validate_header_text(args["query"], "query")
+        if not 1 <= args["limit"] <= 20:
+            raise Blocked("Email limit must be between 1 and 20.")
     if name == "send_email":
         resolved["to"] = ", ".join(parse_recipients(args["to"]))
         resolved["subject"] = validate_header_text(args["subject"], "subject")
         if "\0" in args["body"] or not args["body"].strip():
             raise Blocked("Email body cannot be empty.")
+        raw_att = args["attachment"].strip()
+        if raw_att.casefold() in {"none", "null", "na", "n/a", "-"}:
+            resolved["attachment"] = "none"
+        else:
+            att_path = scoped(raw_att, ctx.permissions)
+            if not att_path.is_file():
+                raise Blocked("Attachment file does not exist.")
+            resolved["attachment"] = str(att_path)
+    if name == "reply_email":
+        resolved["message_id"] = validate_message_id(args["message_id"])
+        if "\0" in args["body"] or not args["body"].strip():
+            raise Blocked("Email reply body cannot be empty.")
         raw_att = args["attachment"].strip()
         if raw_att.casefold() in {"none", "null", "na", "n/a", "-"}:
             resolved["attachment"] = "none"
@@ -629,11 +663,23 @@ async def execute(name: str, a: dict[str, Any], ctx: Context) -> str:
         return await asyncio.to_thread(
             gui.perform_keyboard, a["action"], a["value"], dot_hwnd=ctx.hwnd
         )
+    elif name == "read_emails":
+        if ctx.gmail_auth is None:
+            raise Blocked("Gmail integration is unavailable.")
+        return await read_emails(ctx.gmail_auth, a["query"], a["limit"])
     elif name == "send_email":
-        cfg = ctx.email or EmailSettings()
+        if ctx.gmail_auth is None:
+            raise Blocked("Gmail integration is unavailable.")
         att = None if a["attachment"] == "none" else Path(a["attachment"])
-        return await send_smtp_email(
-            cfg, a["to"], a["subject"], a["body"], attachment_path=att
+        return await send_gmail_email(
+            ctx.gmail_auth, a["to"], a["subject"], a["body"], attachment_path=att
+        )
+    elif name == "reply_email":
+        if ctx.gmail_auth is None:
+            raise Blocked("Gmail integration is unavailable.")
+        att = None if a["attachment"] == "none" else Path(a["attachment"])
+        return await reply_gmail_email(
+            ctx.gmail_auth, a["message_id"], a["body"], attachment_path=att
         )
     else:
         raise Blocked("Unsupported action.")

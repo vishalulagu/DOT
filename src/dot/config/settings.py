@@ -1,8 +1,9 @@
 import os
 import tempfile
 from pathlib import Path
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from dot.providers.profiles import Profile, defaults
 from dot.security.permissions import Permissions
@@ -31,6 +32,16 @@ class VoiceSettings(BaseModel):
     )
     elevenlabs_voice_id: str = Field(default="", max_length=128)
     realtime_voice: bool = True
+    live_engine: str = Field(
+        default="auto",
+        pattern=r"^(auto|gemini_live|openai_realtime|universal)$",
+    )
+    live_model: str = Field(default="", max_length=128)
+    live_voice: str = Field(default="", max_length=64)
+    silence_timeout_ms: int = Field(default=1500, ge=800, le=10000)
+    barge_in: bool = True
+    live_tools: bool = True
+    wake_phrase: str = Field(default="Hey DOT", max_length=64)
 
 
 class MemorySettings(BaseModel):
@@ -46,15 +57,12 @@ class MemorySettings(BaseModel):
 
 class EmailSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    preset: str = Field(
-        default="gmail",
-        pattern=r"^(gmail|outlook|yahoo|zoho|custom)$",
-    )
-    smtp_host: str = Field(default="smtp.gmail.com", max_length=256)
-    smtp_port: int = Field(default=587, ge=1, le=65535)
-    security: str = Field(default="starttls", pattern=r"^(starttls|ssl)$")
-    sender_email: str = Field(default="", max_length=256)
-    sender_name: str = Field(default="", max_length=128)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_smtp(cls, data: Any) -> Any:
+        # Cleanly ignore legacy SMTP fields in existing settings.json files.
+        return {} if isinstance(data, dict) else data
 
 
 class Settings(BaseModel):

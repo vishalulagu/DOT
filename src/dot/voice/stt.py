@@ -17,7 +17,11 @@ MODEL_REPOS: dict[str, str] = {
 }
 
 _WAKE_PATTERN = re.compile(
-    r"^(?:hey[\s,]+dot|he[\s,]+dot|ok[\s,]+dot|okay[\s,]+dot|dot)\b[\s,.:!?-]*",
+    r"^(?:(?:hey|he|ok|okay|hi|yo)[\s,]+dot|dot)\b[\s,.:!?-]*",
+    re.IGNORECASE,
+)
+_WAKE_INLINE_PATTERN = re.compile(
+    r"\b(?:hey|he|ok|okay|hi|yo)[\s,]+dot\b[\s,.:!?-]*",
     re.IGNORECASE,
 )
 
@@ -109,9 +113,14 @@ async def transcribe(
 
 
 def extract_wake_command(text: str) -> tuple[bool, str]:
-    """Check if text starts with the 'Hey DOT' wake phrase and return remainder."""
+    """Check if text contains the 'Hey DOT' wake phrase and return remainder."""
     cleaned = text.strip()
-    match = _WAKE_PATTERN.match(cleaned)
-    if not match:
+    if not cleaned:
         return False, ""
-    return True, cleaned[match.end() :].strip()
+    match = _WAKE_PATTERN.match(cleaned)
+    if match:
+        return True, cleaned[match.end() :].strip()
+    inline = _WAKE_INLINE_PATTERN.search(cleaned)
+    if inline and inline.start() <= 16:
+        return True, cleaned[inline.end() :].strip()
+    return False, ""

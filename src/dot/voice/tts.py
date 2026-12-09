@@ -165,7 +165,7 @@ async def stream_elevenlabs_pcm(
             httpx.AsyncClient(
                 base_url=ELEVENLABS_BASE,
                 headers={"xi-api-key": api_key, "Content-Type": "application/json"},
-                timeout=httpx.Timeout(30, connect=10),
+                timeout=httpx.Timeout(12.0, connect=6.0, read=10.0),
                 follow_redirects=False,
                 trust_env=False,
             ) as client,
@@ -221,10 +221,11 @@ def has_tamil(text: str) -> bool:
 
 
 def clean_speech_text(text: str) -> str:
-    """Strip markdown markers and code fences so TTS reads clean prose."""
+    """Strip markdown markers, code fences, and emojis so TTS reads clean prose."""
     cleaned = re.sub(r"```[\s\S]*?```", " code block ", text)
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
     cleaned = re.sub(r"[`*_~#>|]+", " ", cleaned)
+    cleaned = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]", " ", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
 
 

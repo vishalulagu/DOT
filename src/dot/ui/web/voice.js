@@ -13,7 +13,14 @@ let voice, voiceState = {
     network_tts: false,
     elevenlabs_model: "eleven_flash_v2_5",
     elevenlabs_voice_id: "",
-    realtime_voice: true
+    realtime_voice: true,
+    live_engine: "auto",
+    live_model: "",
+    live_voice: "",
+    silence_timeout_ms: 1500,
+    barge_in: true,
+    live_tools: true,
+    wake_phrase: "Hey DOT"
   },
   devices: {inputs: [], outputs: []},
   models: {},
@@ -23,7 +30,10 @@ let voice, voiceState = {
   wakeAvailable: false,
   wakeNote: "",
   listening: false,
-  pttActive: false
+  pttActive: false,
+  liveActive: false,
+  liveTarget: {engine: "auto", model: "", voice: "", label: ""},
+  liveOptions: {geminiModels: [], openaiModels: [], geminiVoices: [], openaiVoices: []}
 };
 let liveAmplitude = 0;
 const ampHistory = [];
@@ -92,6 +102,12 @@ function connectVoice(bridge) {
       appendMessage("DOT · Voice", msg);
     }
   });
+  if (bridge.liveEvent && typeof handleLiveEvent === "function") {
+    bridge.liveEvent.connect(handleLiveEvent);
+  }
+  if (typeof initLiveVoiceControls === "function") {
+    initLiveVoiceControls();
+  }
   bridge.refresh();
 }
 
@@ -215,6 +231,12 @@ function renderVoiceSettings(root) {
   wakeCheck.checked = cfg.wake_word;
   group = recognition;
   addField('Enable "Hey DOT" wake word', wakeCheck);
+
+  const wakePhraseInput = document.createElement("input");
+  wakePhraseInput.type = "text";
+  wakePhraseInput.value = cfg.wake_phrase || "Hey DOT";
+  wakePhraseInput.placeholder = "Hey DOT";
+  addField("Wake phrase label", wakePhraseInput);
   group = playback;
 
   const ttsCheck = document.createElement("input");
@@ -231,6 +253,67 @@ function renderVoiceSettings(root) {
   realtimeCheck.type = "checkbox";
   realtimeCheck.checked = cfg.realtime_voice !== false;
   addField("Real-time streaming voice chat (speak as AI replies)", realtimeCheck);
+
+  group = settingsGroup(form, "Real-time Live Voice (ChatGPT / Gemini style)");
+  const liveEngineSel = document.createElement("select");
+  for (const [val, txt] of [
+    ["auto", "Auto (Gemini Live / OpenAI Realtime → Hybrid)"],
+    ["gemini_live", "Gemini Live (Direct Audio WebSocket)"],
+    ["openai_realtime", "OpenAI Realtime (Direct Audio WebSocket)"],
+    ["universal", "Universal Hybrid (Local STT + Active Model)"]
+  ]) {
+    liveEngineSel.add(new Option(txt, val));
+  }
+  liveEngineSel.value = cfg.live_engine || "auto";
+  addField("Live voice engine", liveEngineSel);
+
+  const liveModelInput = document.createElement("input");
+  liveModelInput.type = "text";
+  liveModelInput.autocomplete = "off";
+  liveModelInput.placeholder = "Auto · e.g. gemini-2.5-flash-native-audio-preview-12-2025 or gpt-realtime";
+  liveModelInput.value = cfg.live_model || "";
+  const liveModelList = document.createElement("datalist");
+  liveModelList.id = "liveModelsList";
+  const opts = voiceState.liveOptions || {};
+  for (const m of [...(opts.geminiModels || []), ...(opts.openaiModels || [])]) {
+    liveModelList.append(new Option(m, m));
+  }
+  liveModelInput.setAttribute("list", liveModelList.id);
+  form.append(liveModelList);
+  addField("Live model (optional)", liveModelInput);
+
+  const liveVoiceInput = document.createElement("input");
+  liveVoiceInput.type = "text";
+  liveVoiceInput.autocomplete = "off";
+  liveVoiceInput.placeholder = "Auto · Puck / Aoede / marin / alloy";
+  liveVoiceInput.value = cfg.live_voice || "";
+  const liveVoiceList = document.createElement("datalist");
+  liveVoiceList.id = "liveVoicesList";
+  for (const v of [...(opts.geminiVoices || []), ...(opts.openaiVoices || [])]) {
+    liveVoiceList.append(new Option(v, v));
+  }
+  liveVoiceInput.setAttribute("list", liveVoiceList.id);
+  form.append(liveVoiceList);
+  addField("Live voice", liveVoiceInput);
+
+  const silenceInput = document.createElement("input");
+  silenceInput.type = "number";
+  silenceInput.min = "800";
+  silenceInput.max = "10000";
+  silenceInput.step = "100";
+  silenceInput.value = String(cfg.silence_timeout_ms || 1500);
+  addField("Silence auto-send (ms · 1500 = 1.5s)", silenceInput);
+
+  const bargeInCheck = document.createElement("input");
+  bargeInCheck.type = "checkbox";
+  bargeInCheck.checked = cfg.barge_in !== false;
+  addField("Allow speaking to interrupt AI (Barge-in)", bargeInCheck);
+
+  const liveToolsCheck = document.createElement("input");
+  liveToolsCheck.type = "checkbox";
+  liveToolsCheck.checked = cfg.live_tools !== false;
+  addField("Allow Live Voice to call DOT desktop tools", liveToolsCheck);
+  group = playback;
 
   ttsEngineSel.onchange = () => {
     if (ttsEngineSel.value === "elevenlabs" || ttsEngineSel.value === "edge") netTtsCheck.checked = true;
@@ -282,8 +365,10 @@ function renderVoiceSettings(root) {
   actions.append(saveBtn, testBtn);
 
   const note = document.createElement("p");
+  const liveBadge = voiceState.liveTarget && voiceState.liveTarget.label ? ` Active live target: ${voiceState.liveTarget.label}.` : "";
   note.textContent =
     (voiceState.wakeNote || "") +
+    liveBadge +
     " Save voice settings before testing playback.";
   const status = document.createElement("p");
   status.id = "voiceStatus";
@@ -323,7 +408,14 @@ function renderVoiceSettings(root) {
       network_tts: netTtsCheck.checked,
       elevenlabs_model: elModelSel.value,
       elevenlabs_voice_id: elVoiceIdInput.value.trim(),
-      realtime_voice: realtimeCheck.checked
+      realtime_voice: realtimeCheck.checked,
+      live_engine: liveEngineSel.value,
+      live_model: liveModelInput.value.trim(),
+      live_voice: liveVoiceInput.value.trim(),
+      silence_timeout_ms: Math.max(800, Math.min(10000, Math.round(Number(silenceInput.value) || 1500))),
+      barge_in: Boolean(bargeInCheck.checked),
+      live_tools: Boolean(liveToolsCheck.checked),
+      wake_phrase: wakePhraseInput.value.trim() || "Hey DOT"
     };
     voice.configureWithKey(JSON.stringify(updated), elKeyInput.value, msg => {
       if (byId("voiceStatus")) byId("voiceStatus").textContent = msg;

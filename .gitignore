@@ -30,6 +30,8 @@ htmlcov/
 .env.*
 chatgpt-host.json
 settings.json
+credentials.json
+client_secret*.json
 
 # Local planning notes & shortcuts
 plan.md

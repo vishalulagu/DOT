@@ -36,7 +36,7 @@ src/dot/
 ├── tools/
 │   ├── registry.py          # TOOLS dict, GUI_TOOLS, validated(), execute()
 │   ├── web.py               # HTTPS-only SSRF-safe public_url(), search_web(), fetch()
-│   ├── email_sender.py      # SMTP + App Password sender (Windows Vault password)
+│   ├── gmail_auth.py        # Google OAuth 2.0 (PKCE + DPAPI gmail-auth.bin) & Gmail read/send/reply API
 │   └── recycle.py           # Windows Recycle Bin worker
 ├── ui/
 │   ├── main_window.py       # PySide6 frameless HUD + QWebEngineView + LocalRequests ASSETS whitelist + tray

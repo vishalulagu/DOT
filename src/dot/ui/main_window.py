@@ -66,6 +66,7 @@ ASSETS = frozenset(
         "dashboard.js",
         "memory.js",
         "voice.js",
+        "live_voice.js",
         "globe.js",
         "globe-gpu.js",
         "land.js",
@@ -294,7 +295,7 @@ class MainWindow(QMainWindow):
         self.bridge.historyClearRequested.connect(self.clear_history)
         self.providers = ProviderBridge(path, settings, self.channel)
         self.desktop = DesktopBridge(self.providers, int(self.winId()))
-        self.voice = VoiceBridge(self.providers, self.channel)
+        self.voice = VoiceBridge(self.providers, self.channel, desktop=self.desktop)
         self.memory_bridge = MemoryBridge(self.providers, self.channel)
         self.desktop.announce = self.voice.announce_action
         self.providers.turnStarted.connect(self.voice.bargeIn)
@@ -354,6 +355,11 @@ class MainWindow(QMainWindow):
         self.close()
 
     def handle_activity(self, kind: str, message: str) -> None:
+        if self.voice.is_live_active():
+            if kind == "stop":
+                self.quit_timer.stop()
+                self.voice.stopAll(keep_mic=True)
+            return
         if kind in {"result", "reminder"}:
             self.voice.say_result(message)
         elif kind == "idle":

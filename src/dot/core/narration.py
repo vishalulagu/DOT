@@ -169,10 +169,20 @@ _PROGRESS = {
         "Keyboard type panren.",
         "விசைப்பலகை உள்ளீட்டை அனுப்புகிறேன்.",
     ),
+    "read_emails": (
+        "Checking your Gmail messages.",
+        "Gmail messages check panren.",
+        "உங்கள் ஜிமெயில் செய்திகளைப் பார்க்கிறேன்.",
+    ),
     "send_email": (
         "Sending the email.",
         "Email anuppuren.",
         "மின்னஞ்சல் அனுப்புகிறேன்.",
+    ),
+    "reply_email": (
+        "Replying to the email.",
+        "Email-ku reply panren.",
+        "மின்னஞ்சலுக்குப் பதிலளிக்கிறேன்.",
     ),
 }
 

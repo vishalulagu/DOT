@@ -31,7 +31,10 @@ function chart(id, fraction, offset, fill) {
 function updateClock() {
   if (minimized || document.hidden) return;
   const t = new Date();
-  byId("clock").textContent = t.toLocaleTimeString([], {hour12:false});
+  const time = t.toLocaleTimeString([], {hour12:false});
+  byId("clock").textContent = time;
+  byId("panelTime").textContent = time;
+  byId("panelDate").textContent = t.toLocaleDateString([], {weekday:"short",year:"numeric",month:"short",day:"numeric"});
   if (!reduced) sample++;
   if (typeof drawVoiceWave === "function" && voice) drawVoiceWave();
   else chart("wave",states.value === "Listening" || states.value === "Speaking" ? 1 : 0, sample,false);
@@ -191,6 +194,10 @@ function setModel(name) {
 }
 function submitCommand(text) {
   if (!text) return;
+  if (typeof liveActive !== "undefined" && liveActive && typeof voice !== "undefined" && voice) {
+    voice.sendLiveText(text);
+    return;
+  }
   cancelStream(); cancelLive(true); appendMessage("YOU",text);
   if (desktopCommand(text)) { setState("Thinking"); desktop.submit(text); return; }
   desktop.cancelTurn();
@@ -226,7 +233,6 @@ if (byId("toolsToggle")) {
 }
 byId("stop").onclick=()=>{desktop.stop();};
 model.onchange=()=>{const option=model.selectedOptions[0]; providers.activate(option.dataset.provider || "",option.text);};
-byId("timerToggle").onclick=()=>{byId("input").value='/tool remind {"seconds":300,"text":"Timer finished"}';byId("input").focus();};
 const tabs = ["Providers","Voice","Email","Permissions","Skills","Memory","Appearance","General","Logs"];
 function settingsGroup(parent, title) {
   const group = document.createElement("fieldset");

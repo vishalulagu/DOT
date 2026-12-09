@@ -10,8 +10,6 @@ import httpx
 import psutil
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
-from dot.config.secrets import CredentialUnavailable
-from dot.config.settings import EmailSettings
 from dot.core.narration import progress_line
 from dot.platform.desktop import ShellCommandError, guard_paths, telemetry
 from dot.providers.client import ProviderError
@@ -23,12 +21,7 @@ from dot.security.permissions import (
     checked_root,
     evaluate_policy,
 )
-from dot.tools.email_sender import (
-    SMTP_PRESETS,
-    has_smtp_password,
-    save_smtp_password,
-    send_smtp_email,
-)
+from dot.tools.gmail_auth import GmailAuthStore, send_gmail_email
 from dot.tools.registry import TOOLS, Context, validated
 from dot.ui.provider_bridge import ProviderBridge
 
@@ -55,6 +48,8 @@ class DesktopBridge(QObject):
         self.timer.timeout.connect(self.tick)
         self.timer.start(1000)
         self.net: tuple[float, float] | None = None
+        self.gmail_auth = GmailAuthStore(providers.path.parent)
+        self.gmail_auth_task: asyncio.Task[None] | None = None
 
     @property
     def context(self) -> Context:
@@ -65,7 +60,7 @@ class DesktopBridge(QObject):
             self.appControlRequested.emit,
             memory=self.providers.memory,
             computer_use=self.providers.settings.computer_use,
-            email=self.providers.settings.email,
+            gmail_auth=self.gmail_auth,
         )
 
     @Slot(result=str)
@@ -124,47 +119,88 @@ class DesktopBridge(QObject):
 
     @Slot(result=str)
     def emailState(self) -> str:
-        return json.dumps(
-            {
-                "settings": self.providers.settings.email.model_dump(),
-                "configured": has_smtp_password(),
-                "presets": SMTP_PRESETS,
-            }
-        )
+        return json.dumps(self.gmail_auth.status_summary())
 
     @Slot(str, str, result=str)
-    def configureEmail(self, raw: str, password: str) -> str:
+    def configureGmailAuth(self, client_id: str, client_secret: str) -> str:
         try:
-            updated = EmailSettings.model_validate_json(raw)
-            if password.strip():
-                save_smtp_password(password)
-            self.providers.persist(email=updated)
-            return "Email settings saved."
-        except CredentialUnavailable as exc:
+            cid = client_id.strip() or str(
+                (self.gmail_auth.load() or {}).get("client_id", "")
+            ).strip()
+            self.gmail_auth.save_client_credentials(cid, client_secret)
+            return "Google OAuth credentials saved securely via Windows DPAPI."
+        except Blocked as exc:
             return str(exc)
         except (ValueError, OSError) as exc:
-            return f"Invalid email settings: {exc}"
+            return f"Could not save Google OAuth credentials: {exc}"
 
-    @Slot(result=str)
-    def clearEmailPassword(self) -> str:
+    @Slot(str, result=str)
+    def importGmailCredentialsJson(self, raw_json: str) -> str:
         try:
-            save_smtp_password("")
-            return "Saved App Password removed."
-        except (CredentialUnavailable, OSError):
-            return "Could not remove saved App Password."
+            parsed = json.loads(raw_json)
+            if not isinstance(parsed, dict):
+                raise TypeError("Expected JSON object.")
+            block = parsed.get("installed") or parsed.get("web") or parsed
+            if not isinstance(block, dict):
+                raise TypeError("Missing OAuth client details.")
+            cid = str(block.get("client_id", "")).strip()
+            secret = str(block.get("client_secret", "")).strip()
+            self.gmail_auth.save_client_credentials(cid, secret)
+            return "Imported Google credentials JSON securely via Windows DPAPI."
+        except Blocked as exc:
+            return str(exc)
+        except (ValueError, TypeError, OSError):
+            return "Invalid Google credentials JSON. Download a Desktop app OAuth JSON from Google Cloud Console."
+
+    @Slot()
+    def gmailSignIn(self) -> None:
+        if self.gmail_auth_task and not self.gmail_auth_task.done():
+            self.gmail_auth_task.cancel()
+        self.gmail_auth_task = self.providers.launch(self._run_gmail_signin())
+
+    async def _run_gmail_signin(self) -> None:
+        try:
+            summary = await self.gmail_auth.start_sign_in()
+            who = summary.get("email") or "Gmail account"
+            self.emailFeedback.emit(True, f"Connected Gmail as {who}.")
+        except asyncio.CancelledError:
+            self.emailFeedback.emit(False, "Google sign-in canceled.")
+        except Blocked as exc:
+            self.emailFeedback.emit(False, str(exc))
+
+    @Slot()
+    def gmailCancelAuth(self) -> None:
+        if self.gmail_auth_task and not self.gmail_auth_task.done():
+            self.gmail_auth_task.cancel()
+            self.gmail_auth_task = None
+
+    @Slot(bool)
+    def gmailDisconnect(self, clear_client: bool) -> None:
+        self.providers.launch(self._run_gmail_disconnect(clear_client))
+
+    async def _run_gmail_disconnect(self, clear_client: bool) -> None:
+        await self.gmail_auth.disconnect(clear_client=clear_client)
+        msg = (
+            "Disconnected Gmail and cleared saved OAuth credentials."
+            if clear_client
+            else "Disconnected Gmail session."
+        )
+        self.emailFeedback.emit(True, msg)
 
     @Slot()
     def testEmail(self) -> None:
         self.providers.launch(self._run_test_email())
 
     async def _run_test_email(self) -> None:
-        cfg = self.providers.settings.email
         try:
-            result = await send_smtp_email(
-                cfg,
-                cfg.sender_email,
-                "DOT SMTP Verification",
-                "Your DOT Desktop Assistant SMTP email setup is working.",
+            _, email = await self.gmail_auth.valid_access_token()
+            if not email:
+                raise Blocked("Connected Gmail email address unavailable.")
+            result = await send_gmail_email(
+                self.gmail_auth,
+                email,
+                "DOT Gmail OAuth Verification",
+                "Your DOT Desktop Assistant Gmail OAuth connection is working.",
             )
             self.emailFeedback.emit(True, result)
         except Blocked as exc:
@@ -280,7 +316,7 @@ class DesktopBridge(QObject):
             return "gui", "keyboard"
         if name in {"web_search", "fetch_page", "open_url"}:
             return "web", "web"
-        if name == "send_email":
+        if name in {"send_email", "reply_email", "read_emails"}:
             return "tool", "mail"
         if name in {
             "list_files",

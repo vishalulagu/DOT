@@ -124,8 +124,7 @@ meter::-webkit-meter-optimum-value { background: #859599; }
 .msgBody blockquote { margin-left: 0; padding-left: 10px; border-left: 2px solid var(--accent); color: var(--muted); }
 .msgBody ul,.msgBody ol { padding-left: 20px; }
 .mdLink { color: #9dcfd7; text-decoration: underline; }
-.timerPanel .metric { margin-bottom: 0; }
-#timerToggle { font-size: 12px; padding: 4px 8px; }
+.dateTimePanel .metric { margin-bottom: 0; }
 footer { padding: 10px 16px; background: var(--panel); border-top: 1px solid var(--line); display: grid; gap: 8px; }
 #command { display: flex; align-items: center; gap: 8px; border: 1px solid #495256; background: var(--well); border-radius: 6px; padding: 3px 4px 3px 12px; }
 #command:focus-within { border-color: var(--accent); }
@@ -209,6 +208,19 @@ dialog::backdrop { background: #030708bb; }
 .approvalActions { padding: 12px 20px; border-top: 1px solid var(--line); background: #030404; }
 #allow { background: var(--accent); color: #14181a; border-color: transparent; font-weight: 600; }
 #allow:hover { filter: brightness(1.1); }
+#liveVoiceBtn { display: inline-flex; align-items: center; gap: 6px; border-color: #354245; }
+#liveVoiceBtn[aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: #1a150f; }
+.liveDot { width: 8px; height: 8px; border-radius: 50%; background: #70d4b4; display: inline-block; flex: none; }
+#liveVoiceBtn[aria-pressed=true] .liveDot { background: var(--accent); box-shadow: 0 0 8px var(--accent); animation: opBeat 1.3s ease-in-out infinite; }
+.livePill { margin-left: auto; font: 600 11px/1 Share, Consolas, monospace; letter-spacing: .06em; padding: 4px 8px; border-radius: 999px; border: 1px solid #4e3b25; background: #17120d; color: var(--accent); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.livePill[data-state=listening] { color: #70d4b4; border-color: #295648; background: #0c1b16; }
+.livePill[data-state=thinking] { color: #8ec5ff; border-color: #2b4a69; background: #0c1622; }
+.liveInlineBtn { padding: 3px 8px; font-size: 12px; }
+#liveMuteBtn[aria-pressed=true] { border-color: #7d5c2b; color: #ffd479; background: #1e180e; }
+.stageFoot { position: relative; }
+.liveSilenceBar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: #161b1d; overflow: hidden; }
+.liveSilenceBar span { display: block; height: 100%; width: 0%; background: var(--accent); transition: width 90ms linear; }
+body.liveActive #globe { cursor: pointer; }
 body.compact main { display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); }
 body.compact aside { display: none; }
 @media (max-width: 780px) {

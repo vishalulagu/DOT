@@ -27,9 +27,9 @@ DOT is a privacy-first Windows 10/11 desktop assistant with a native PySide6 + H
   - Local `faster-whisper` + Silero VAD speech recognition, continuous mic toggle, Hold-to-Talk button, global Push-to-Talk (`Ctrl+Alt+Space`), and optional `Hey DOT` wake word.
   - Multi-engine TTS: local Piper `.onnx` models, optional ElevenLabs streaming, optional Edge TTS (including Tamil neural voices), and offline Windows SAPI (`pyttsx3`) with instant barge-in interruption.
 - **Permission Guardrails & Emergency STOP:**
-  - Three access modes (`Scoped`, `Ask`, `Full Access`), per-tool `SAFE` / `CONFIRM` / `BLOCKED` overrides, immutable call approvals (with `send_email` always requiring explicit confirmation), Recycle Bin deletion, SSRF-guarded web requests, redacted audit logs, and global **Emergency STOP** (`Ctrl+Alt+Esc`).
-- **SMTP Email Sending (`send_email`):**
-  - Built-in Gmail / Outlook / Yahoo / Zoho / custom SMTP + App Password support under **Settings → Email**, with passwords stored in **Windows Credential Manager**, header-injection validation, optional file attachments (up to 25 MB), and mandatory user confirmation before sending.
+  - Three access modes (`Scoped`, `Ask`, `Full Access`), per-tool `SAFE` / `CONFIRM` / `BLOCKED` overrides, immutable call approvals (with `send_email` / `reply_email` always requiring explicit confirmation), Recycle Bin deletion, SSRF-guarded web requests, redacted audit logs, and global **Emergency STOP** (`Ctrl+Alt+Esc`).
+- **Gmail OAuth 2.0 Integration (`read_emails`, `send_email`, `reply_email`):**
+  - Connect your Gmail via Google Cloud Desktop OAuth (`Sign in with Google`) under **Settings → Email** with DPAPI-encrypted local credentials/tokens (`%LOCALAPPDATA%\DOT\gmail-auth.bin`), inbox search & reading, thread replies, file attachments (up to 25 MB), and mandatory confirmation before sending.
 
 ---
 

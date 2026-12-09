@@ -110,7 +110,7 @@ function connectDesktop(bridge) {
     if(byId("policyMode"))byId("policyMode").value=mode;
   });
   bridge.snapshot.connect(raw=>{
-    const {stats:s,timers}=JSON.parse(raw);
+    const {stats:s}=JSON.parse(raw);
     if(!minimized){
       byId("cpu").textContent=s.cpu.toFixed(0)+" %";
       byId("network").textContent=s.mbps.toFixed(2)+" Mbps";
@@ -123,8 +123,6 @@ function connectDesktop(bridge) {
       spark("cpuChart",cpuHistory,s.cpu,100);
       spark("netChart",networkHistory,s.mbps,Math.max(1,s.mbps,...networkHistory));
     }
-    byId("timerName").textContent=timers.length?timers[0][0]+(timers.length>1?" (+"+(timers.length-1)+")":""):"No pending reminders";
-    byId("timer").textContent=timers.length?Math.max(0,timers[0][1]-Math.floor(Date.now()/1000))+" s":"—";
   });
   bridge.approval.connect((id,details)=>{
     approvalId=id;renderApproval(details);
@@ -149,6 +147,10 @@ function connectDesktop(bridge) {
   });
   if(bridge.emailFeedback){
     bridge.emailFeedback.connect((ok,msg)=>{
+      if(tab==="Email"){
+        const pane=byId("options");
+        if(pane&&pane.isConnected){renderEmailSettings(pane,msg);return;}
+      }
       if(byId("emailStatus"))byId("emailStatus").textContent=msg;
       record(msg);
     });
@@ -238,14 +240,69 @@ function renderEmailSettings(root, statusMsg = "") {
   desktop.emailState(raw => {
     if (tab !== "Email" || !root.isConnected) return;
     const data = JSON.parse(raw);
-    const cfg = data.settings || {};
-    const presets = data.presets || {};
     root.replaceChildren();
     const form = document.createElement("form");
     form.className = "providerForm";
     root.append(form);
 
-    let group = settingsGroup(form, "Account & App Password");
+    let group = settingsGroup(form, "Gmail OAuth 2.0 Connection");
+    const authBox = document.createElement("div");
+    authBox.className = "authBox wideField";
+    const authSummary = document.createElement("div");
+    authSummary.className = "authSummary";
+    const authBadge = document.createElement("span");
+    authBadge.className = "memoryBadge";
+    authBadge.textContent = data.status === "connected"
+      ? "CONNECTED"
+      : (data.status === "reauth_required" ? "SIGN-IN REQUIRED" : "DISCONNECTED");
+    const authWho = document.createElement("strong");
+    authWho.textContent = data.status === "connected"
+      ? (data.email || "Gmail connected via OAuth 2.0")
+      : "Sign in with Google to read, search, reply, and send Gmail";
+    const authHint = document.createElement("small");
+    authHint.textContent = data.status === "connected"
+      ? "Tokens & OAuth client are encrypted locally via Windows DPAPI (%LOCALAPPDATA%\\DOT\\gmail-auth.bin)."
+      : "Create a Desktop App OAuth Client ID in Google Cloud Console, save credentials below, and sign in via your browser.";
+    authSummary.append(authBadge, authWho);
+
+    const authBtns = document.createElement("div");
+    authBtns.className = "providerActions";
+    const signInBtn = document.createElement("button");
+    signInBtn.type = "button";
+    signInBtn.textContent = data.status === "connected" ? "Reconnect Gmail" : "Sign in with Google";
+    signInBtn.disabled = !data.client_id;
+    signInBtn.onclick = () => {
+      if (byId("emailStatus")) byId("emailStatus").textContent = "Opening browser for Google sign-in…";
+      desktop.gmailSignIn();
+    };
+    authBtns.append(signInBtn);
+
+    if (data.status === "connected" || data.status === "reauth_required") {
+      const testBtn = document.createElement("button");
+      testBtn.type = "button";
+      testBtn.textContent = "Send test email";
+      testBtn.disabled = data.status !== "connected";
+      testBtn.onclick = () => {
+        if (byId("emailStatus")) byId("emailStatus").textContent = "Sending test email via Gmail API…";
+        desktop.testEmail();
+      };
+      const signOutBtn = document.createElement("button");
+      signOutBtn.type = "button";
+      signOutBtn.textContent = "Disconnect";
+      signOutBtn.onclick = () => desktop.gmailDisconnect(false);
+      authBtns.append(testBtn, signOutBtn);
+    } else {
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.textContent = "Cancel sign-in";
+      cancelBtn.onclick = () => desktop.gmailCancelAuth();
+      authBtns.append(cancelBtn);
+    }
+
+    authBox.append(authSummary, authHint, authBtns);
+    group.append(authBox);
+
+    group = settingsGroup(form, "Google Cloud OAuth Credentials (Local DPAPI Only)");
     function addField(caption, el) {
       const wrap = document.createElement("label");
       wrap.append(caption, el);
@@ -253,62 +310,23 @@ function renderEmailSettings(root, statusMsg = "") {
       return el;
     }
 
-    const presetSel = document.createElement("select");
-    for (const [key, info] of Object.entries(presets)) {
-      presetSel.add(new Option(info.label || key, key));
-    }
-    presetSel.value = cfg.preset || "gmail";
-    addField("Email provider", presetSel);
+    const clientId = document.createElement("input");
+    clientId.type = "text";
+    clientId.autocomplete = "off";
+    clientId.value = "";
+    clientId.placeholder = data.client_id
+      ? "Saved locally (DPAPI) · blank keeps saved Client ID"
+      : "Paste Desktop app Client ID (*.apps.googleusercontent.com)";
+    addField(data.client_id ? "Google Client ID (saved)" : "Google Client ID", clientId);
 
-    const senderEmail = document.createElement("input");
-    senderEmail.type = "email";
-    senderEmail.autocomplete = "off";
-    senderEmail.placeholder = "you@gmail.com";
-    senderEmail.value = cfg.sender_email || "";
-    addField("Sender email", senderEmail);
-
-    const senderName = document.createElement("input");
-    senderName.type = "text";
-    senderName.autocomplete = "off";
-    senderName.placeholder = "Optional display name";
-    senderName.value = cfg.sender_name || "";
-    addField("Sender name", senderName);
-
-    const appPass = document.createElement("input");
-    appPass.type = "password";
-    appPass.autocomplete = "off";
-    appPass.placeholder = data.configured
-      ? "Saved in Windows Vault · blank keeps password"
-      : "16-char Gmail App Password or SMTP password";
-    addField(data.configured ? "App Password (saved)" : "App Password", appPass);
-
-    group = settingsGroup(form, "SMTP server");
-    const smtpHost = document.createElement("input");
-    smtpHost.type = "text";
-    smtpHost.autocomplete = "off";
-    smtpHost.value = cfg.smtp_host || "smtp.gmail.com";
-    addField("SMTP host", smtpHost);
-
-    const smtpPort = document.createElement("input");
-    smtpPort.type = "number";
-    smtpPort.min = "1";
-    smtpPort.max = "65535";
-    smtpPort.value = String(cfg.smtp_port || 587);
-    addField("SMTP port", smtpPort);
-
-    const secSel = document.createElement("select");
-    secSel.add(new Option("STARTTLS (587)", "starttls"));
-    secSel.add(new Option("SSL / TLS (465)", "ssl"));
-    secSel.value = cfg.security || "starttls";
-    addField("Encryption", secSel);
-
-    presetSel.onchange = () => {
-      const p = presets[presetSel.value];
-      if (!p) return;
-      if (p.host) smtpHost.value = p.host;
-      if (p.port) smtpPort.value = String(p.port);
-      if (p.security) secSel.value = p.security;
-    };
+    const clientSecret = document.createElement("input");
+    clientSecret.type = "password";
+    clientSecret.autocomplete = "off";
+    clientSecret.value = "";
+    clientSecret.placeholder = data.has_secret
+      ? "Saved locally (DPAPI) · blank keeps saved Secret"
+      : "Paste Desktop app Client Secret";
+    addField(data.has_secret ? "Google Client Secret (saved)" : "Google Client Secret", clientSecret);
 
     const actions = document.createElement("div");
     actions.className = "providerActions";
@@ -316,47 +334,57 @@ function renderEmailSettings(root, statusMsg = "") {
 
     const saveBtn = document.createElement("button");
     saveBtn.type = "submit";
-    saveBtn.textContent = "Save email settings";
+    saveBtn.textContent = "Save credentials";
 
-    const testBtn = document.createElement("button");
-    testBtn.type = "button";
-    testBtn.textContent = "Send test email";
-    testBtn.onclick = () => {
-      if (byId("emailStatus")) byId("emailStatus").textContent = "Sending test email…";
-      desktop.testEmail();
+    const jsonInput = document.createElement("input");
+    jsonInput.type = "file";
+    jsonInput.accept = ".json,application/json";
+    jsonInput.hidden = true;
+    jsonInput.onchange = () => {
+      const file = jsonInput.files && jsonInput.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        desktop.importGmailCredentialsJson(String(reader.result || ""), msg => {
+          jsonInput.value = "";
+          renderEmailSettings(root, msg);
+        });
+      };
+      reader.readAsText(file);
     };
+
+    const importBtn = document.createElement("button");
+    importBtn.type = "button";
+    importBtn.textContent = "Import credentials.json";
+    importBtn.onclick = () => jsonInput.click();
 
     const clearBtn = document.createElement("button");
     clearBtn.type = "button";
-    clearBtn.textContent = "Clear password";
-    clearBtn.disabled = !data.configured;
-    clearBtn.onclick = () => desktop.clearEmailPassword(msg => {
-      renderEmailSettings(root, msg);
-    });
+    clearBtn.textContent = "Clear credentials";
+    clearBtn.disabled = !data.client_id && !data.has_secret && data.status === "disconnected";
+    clearBtn.onclick = () => desktop.gmailDisconnect(true);
 
-    actions.append(saveBtn, testBtn, clearBtn);
+    actions.append(saveBtn, importBtn, clearBtn, jsonInput);
 
-    const note = document.createElement("p");
-    note.textContent =
-      "Stored securely in Windows Credential Manager (never in settings.json). For Gmail, turn on 2-Step Verification and generate an App Password. DOT always asks approval before sending an email.";
+    const guide = document.createElement("details");
+    const guideSummary = document.createElement("summary");
+    guideSummary.textContent = "How to get a free Google Desktop OAuth Client ID";
+    const guideSteps = document.createElement("p");
+    guideSteps.textContent =
+      "1. Open console.cloud.google.com and create/select a project. 2. Enable Gmail API. 3. Configure OAuth consent screen (External -> Testing) and add your Gmail under Test users. 4. Create Credentials -> OAuth client ID -> Desktop app, then paste Client ID & Client Secret (or import the downloaded JSON). Redirect URI uses automatic localhost loopback.";
+    guide.append(guideSummary, guideSteps);
+
     const status = document.createElement("p");
     status.id = "emailStatus";
     status.setAttribute("role", "status");
     if (statusMsg) status.textContent = statusMsg;
-    root.append(note, status);
+    root.append(guide, status);
 
     form.onsubmit = e => {
       e.preventDefault();
-      const updated = {
-        preset: presetSel.value,
-        smtp_host: smtpHost.value.trim(),
-        smtp_port: Number(smtpPort.value) || 587,
-        security: secSel.value,
-        sender_email: senderEmail.value.trim(),
-        sender_name: senderName.value.trim(),
-      };
-      desktop.configureEmail(JSON.stringify(updated), appPass.value, msg => {
-        appPass.value = "";
+      desktop.configureGmailAuth(clientId.value.trim(), clientSecret.value.trim(), msg => {
+        clientId.value = "";
+        clientSecret.value = "";
         renderEmailSettings(root, msg);
       });
     };
