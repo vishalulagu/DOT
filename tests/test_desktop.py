@@ -791,7 +791,7 @@ async def test_tool_agent_validates_and_narrates_installed_app(
         return "registered Paint"
 
     async def respond(profiles, messages, tools=None):
-        assert {schema["function"]["name"] for schema in tools} == set(registry.TOOLS)
+        assert {schema["function"]["name"] for schema in tools} == set(registry.TOOLS) - registry.GUI_TOOLS
         if "TOOL OBSERVATIONS" in messages[-1]["content"]:
             reply = "App not installed." if "App not installed." in messages[-1]["content"] else "Opened Paint."
             yield profiles[0], Chunk("text", reply)

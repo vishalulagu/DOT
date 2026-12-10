@@ -4,10 +4,10 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self' qrc:; base-uri 'none'; form-action 'none'">
 <title>DOT · Operations console</title><link rel="stylesheet" href="shell.css">
 <script defer src="qrc:///qtwebchannel/qwebchannel.js"></script>
-<script defer src="globe.js"></script><script defer src="desktop.js"></script><script defer src="providers.js"></script><script defer src="dashboard.js"></script><script defer src="memory.js"></script><script defer src="voice.js"></script><script defer src="live_voice.js"></script><script defer src="shell.js"></script></head>
+<script defer src="globe.js"></script><script defer src="desktop.js"></script><script defer src="providers.js"></script><script defer src="dashboard.js"></script><script defer src="memory.js"></script><script defer src="voice.js"></script><script defer src="shell.js"></script></head>
 <body>
 <header class="consoleHead">
-  <h1 class="brand"><i aria-hidden="true"></i>DOT</h1>
+  <h1 class="brand"><svg class="brandLogo" viewBox="0 0 64 64" width="24" height="24" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#101211"/><circle cx="32" cy="32" r="20" fill="none" stroke="var(--accent)" stroke-width="6"/><circle cx="32" cy="32" r="4" fill="#e3e6df"/></svg>DOT</h1>
   <span class="product">Operations console</span>
   <div class="topright"><span class="online">Local preview</span><time id="clock"></time><button id="settings">Settings</button></div>
 </header>
@@ -44,9 +44,9 @@
     </section>
   </aside>
   <article id="earth" aria-label="Assistant core">
-    <div class="stageTitle"><h2>Assistant core</h2><span id="livePill" class="livePill" hidden>LIVE</span><button id="liveMuteBtn" class="liveInlineBtn" type="button" aria-pressed="false" hidden>Mute</button><button id="liveInterruptBtn" class="liveInlineBtn" type="button" hidden disabled>Interrupt</button><label class="sr" for="state">Assistant state</label><select id="state"><option>Idle</option><option>Listening</option><option>Thinking</option><option>Speaking</option></select></div>
+    <div class="stageTitle"><h2>Assistant core</h2><label class="sr" for="state">Assistant state</label><select id="state"><option>Idle</option><option>Listening</option><option>Thinking</option><option>Speaking</option></select></div>
     <div class="coreCanvas"><canvas id="globe" aria-label="Animated assistant core responding to voice and activity"></canvas></div>
-    <div class="stageFoot"><canvas id="wave" aria-label="Live audio waveform"></canvas><span id="voiceBanner" role="status">Voice activity</span><div id="liveSilenceBar" class="liveSilenceBar" hidden><span id="liveSilenceFill"></span></div></div>
+    <div class="stageFoot"><canvas id="wave" aria-label="Live audio waveform"></canvas><span id="voiceBanner" role="status">Voice activity</span></div>
   </article>
   <aside class="right" aria-label="Conversation and reminders">
     <section class="chat"><h2>Conversation</h2>
@@ -58,7 +58,7 @@
 </main>
 <footer>
   <form id="command"><label class="sr" for="input">Command</label><span class="prompt" aria-hidden="true">›</span><input maxlength="16000" autocomplete="off" id="input" placeholder="Ask DOT or enter a command…" required><button type="submit">Send ↵</button></form>
-  <div class="controls"><div class="voiceControls"><button id="liveVoiceBtn" aria-pressed="false" title="Start ChatGPT-style real-time Live Voice call (or say 'Hey DOT')"><i class="liveDot" aria-hidden="true"></i><span id="liveVoiceText">Live Voice</span></button><button id="mic" aria-pressed="false" title="Toggle continuous microphone"><svg class="micIcon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a2.5 2.5 0 0 0-2.5 2.5v4a2.5 2.5 0 0 0 5 0v-4A2.5 2.5 0 0 0 8 1zM3.5 7.5a.75.75 0 0 0-1.5 0 6 6 0 0 0 5.25 5.95V15H5.5a.75.75 0 0 0 0 1.5h5a.75.75 0 0 0 0-1.5H8.75v-1.55A6 6 0 0 0 14 7.5a.75.75 0 0 0-1.5 0 4.5 4.5 0 0 1-9 0z"/><line class="micSlash" x1="2" y1="2" x2="14" y2="14"/></svg><i class="micDot" aria-hidden="true"></i><span id="micText">Mic off</span></button><button id="ptt" aria-pressed="false">Hold to talk</button></div><div class="modelControls"><button id="toolsToggle" aria-pressed="true" title="Allow assistant to call file & desktop tools directly">Tools ON</button><button id="guiToggle" aria-pressed="false" title="Enable Computer Use: direct mouse cursor & keyboard control via Vision">GUI OFF</button><label class="sr" for="permMode">Permission mode</label><select id="permMode" title="File & folder permission policy"><option value="scoped">Perm · Scoped</option><option value="ask">Perm · Ask</option><option value="full">Perm · Full Access</option></select><label class="sr" for="model">Active model</label><select id="model"><option value="">Local preview</option></select></div><button id="stop">■ STOP</button></div></footer>
+  <div class="controls"><div class="voiceControls"><button id="mic" aria-pressed="false" title="Toggle continuous microphone"><svg class="micIcon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a2.5 2.5 0 0 0-2.5 2.5v4a2.5 2.5 0 0 0 5 0v-4A2.5 2.5 0 0 0 8 1zM3.5 7.5a.75.75 0 0 0-1.5 0 6 6 0 0 0 5.25 5.95V15H5.5a.75.75 0 0 0 0 1.5h5a.75.75 0 0 0 0-1.5H8.75v-1.55A6 6 0 0 0 14 7.5a.75.75 0 0 0-1.5 0 4.5 4.5 0 0 1-9 0z"/><line class="micSlash" x1="2" y1="2" x2="14" y2="14"/></svg><i class="micDot" aria-hidden="true"></i><span id="micText">Mic off</span></button><button id="ptt" aria-pressed="false">Hold to talk</button></div><div class="modelControls"><button id="toolsToggle" aria-pressed="true" title="Allow assistant to call file & desktop tools directly">Tools ON</button><button id="guiToggle" aria-pressed="false" title="Enable Computer Use: direct mouse cursor & keyboard control via Vision">GUI OFF</button><label class="sr" for="permMode">Permission mode</label><select id="permMode" title="File & folder permission policy"><option value="scoped">Perm · Scoped</option><option value="ask">Perm · Ask</option><option value="full">Perm · Full Access</option></select><label class="sr" for="model">Active model</label><select id="model"><option value="">Local preview</option></select></div><button id="stop">■ STOP</button></div></footer>
 <dialog id="overlay" aria-labelledby="settingsTitle">
   <div class="dialogTop"><h1 id="settingsTitle">Settings</h1><button id="dismiss" aria-label="Close settings">Close ×</button></div>
   <div class="settingsLayout">

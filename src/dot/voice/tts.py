@@ -65,6 +65,16 @@ ELEVENLABS_DEFAULT_VOICES: list[VoiceOption] = [
     VoiceOption("nPczCjzI2devNBz1zQrb", "Brian · ElevenLabs (Narration)", "elevenlabs", "en", False),
 ]
 
+ELEVENLABS_DEFAULT_MODELS: list[tuple[str, str]] = [
+    ("eleven_v4_turbo", "Eleven v4 Turbo (low latency · 129 langs)"),
+    ("eleven_v4", "Eleven v4 (flagship expressive · 129 langs)"),
+    ("eleven_v3_conversational", "Eleven v3 Conversational (real-time · 74 langs)"),
+    ("eleven_v3", "Eleven v3 (expressive · 74 langs)"),
+    ("eleven_flash_v2_5", "Flash v2.5 (~75 ms · 32 langs)"),
+    ("eleven_turbo_v2_5", "Turbo v2.5 (balanced · 32 langs)"),
+    ("eleven_multilingual_v2", "Multilingual v2 (29 langs)"),
+]
+
 
 def save_elevenlabs_key(api_key: str) -> None:
     """Save or clear the ElevenLabs API key in Windows Credential Manager."""
@@ -134,6 +144,41 @@ async def fetch_elevenlabs_voices(api_key: str | None = None) -> list[VoiceOptio
             )
         )
     return found or list(ELEVENLABS_DEFAULT_VOICES)
+
+
+async def fetch_elevenlabs_models(api_key: str | None = None) -> list[tuple[str, str]]:
+    """Fetch TTS-capable model IDs from ElevenLabs REST API v1."""
+    key = (api_key or "").strip() or read_elevenlabs_key()
+    if not key:
+        return list(ELEVENLABS_DEFAULT_MODELS)
+    try:
+        async with httpx.AsyncClient(
+            base_url=ELEVENLABS_BASE,
+            headers={"xi-api-key": key, "Accept": "application/json"},
+            timeout=httpx.Timeout(12, connect=6),
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            resp = await client.get("/models")
+            if resp.status_code != 200:
+                return list(ELEVENLABS_DEFAULT_MODELS)
+            data = resp.json()
+    except (httpx.HTTPError, ValueError, OSError):
+        return list(ELEVENLABS_DEFAULT_MODELS)
+    if not isinstance(data, list):
+        return list(ELEVENLABS_DEFAULT_MODELS)
+    found: list[tuple[str, str]] = []
+    for item in data:
+        if not isinstance(item, dict) or not item.get("can_do_text_to_speech"):
+            continue
+        mid = str(item.get("model_id", "")).strip()
+        name = str(item.get("name", mid)).strip()
+        if not mid:
+            continue
+        langs = item.get("languages")
+        suffix = f" · {len(langs)} langs" if isinstance(langs, list) and langs else ""
+        found.append((mid, f"{name} ({mid}{suffix})"))
+    return found or list(ELEVENLABS_DEFAULT_MODELS)
 
 
 async def stream_elevenlabs_pcm(

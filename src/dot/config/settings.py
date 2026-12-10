@@ -28,20 +28,28 @@ class VoiceSettings(BaseModel):
     network_tts: bool = False
     elevenlabs_model: str = Field(
         default="eleven_flash_v2_5",
-        pattern=r"^(eleven_flash_v2_5|eleven_turbo_v2_5|eleven_multilingual_v2)$",
+        pattern=r"^[a-zA-Z0-9._-]{2,64}$",
     )
     elevenlabs_voice_id: str = Field(default="", max_length=128)
     realtime_voice: bool = True
-    live_engine: str = Field(
-        default="auto",
-        pattern=r"^(auto|gemini_live|openai_realtime|universal)$",
-    )
-    live_model: str = Field(default="", max_length=128)
-    live_voice: str = Field(default="", max_length=64)
-    silence_timeout_ms: int = Field(default=1500, ge=800, le=10000)
-    barge_in: bool = True
-    live_tools: bool = True
-    wake_phrase: str = Field(default="Hey DOT", max_length=64)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_live_fields(cls, data: Any) -> Any:
+        # Cleanly ignore removed Live Voice fields in existing settings.json files.
+        if not isinstance(data, dict):
+            return data
+        legacy = {
+            "live_engine",
+            "live_model",
+            "live_voice",
+            "elevenlabs_agent_id",
+            "silence_timeout_ms",
+            "barge_in",
+            "live_tools",
+            "wake_phrase",
+        }
+        return {k: v for k, v in data.items() if k not in legacy}
 
 
 class MemorySettings(BaseModel):

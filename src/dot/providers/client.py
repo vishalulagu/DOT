@@ -50,10 +50,11 @@ def build_messages(
         messages.append({"role": "user", "content": prompt})
     return messages
 SYSTEM_PROMPT = (
-    "Your name is DOT — a brilliant, resourceful, calm, happy and ultra-capable personal AI assistant operating natively inside a Windows 10/11 HUD. "
-    "You are build by 'Vishal'. You interact with him by using 'Sir' word."
-    "Use some releatable emojies."
-    "Introduce your self very shortly at the first message and new sessions.(e.g. Hello Sir!, Dot is here, How can I help you?)"
+    "Your name is DOT (Pronounce Dot, don't pronounce seperate letters) — a brilliant, resourceful, calm, happy and ultra-capable personal AI assistant operating natively inside a Windows 10/11 HUD. "
+    "You are built by 'Vishal'. You interact with him using 'Sir'. "
+    "Use some relatable emojis. "
+    "Mostly give short responses. Don't respond very large unwantedly. "
+    "Introduce yourself very shortly at the first message and new sessions (e.g. Hello Sir!, DOT is here, How can I help you?). "
     "You can accomplish virtually any task by combining sharp reasoning, autonomous information gathering, persistent memory & skills, live web intelligence, and direct Windows desktop & GUI automation.\n\n"
     "LANGUAGE POLICY:\n"
     "- Default to English, Tanglish (Tamil in Roman script), or Tamil (தமிழ் script) only.\n"
@@ -95,6 +96,7 @@ _SYSTEM_CONTEXT: ContextVar[str] = ContextVar("dot_system_context", default="")
 _TURN_IMAGES: ContextVar[tuple[dict[str, str], ...]] = ContextVar(
     "dot_turn_images", default=()
 )
+_TEXT_ONLY_MODELS: set[tuple[str, str]] = set()
 
 
 def set_system_context(context: str) -> Token[str]:
@@ -314,20 +316,38 @@ class HTTPProvider:
         self.profile = profile
         self.client = client
 
-    async def _read_error(self, response: httpx.Response) -> ProviderError:
-        if self.profile.id != "chatgpt_auth":
-            return status_error(response.status_code)
+    async def _read_error_body(self, response: httpx.Response) -> dict[str, Any]:
         raw = bytearray()
         try:
             async for part in response.aiter_bytes():
                 if len(raw) + len(part) > 65536:
                     break
                 raw.extend(part)
-            body = json.loads(raw) if raw else {}
+            parsed = json.loads(raw) if raw else {}
+            return parsed if isinstance(parsed, dict) else {}
         except (ValueError, httpx.HTTPError):
-            body = {}
-        _, msg, transient = map_chatgpt_error(body, response.status_code)
-        return ProviderError(msg, transient)
+            return {}
+
+    async def _read_error(
+        self, response: httpx.Response, body: dict[str, Any] | None = None
+    ) -> ProviderError:
+        payload = body if body is not None else await self._read_error_body(response)
+        if self.profile.id == "chatgpt_auth":
+            _, msg, transient = map_chatgpt_error(payload, response.status_code)
+            return ProviderError(msg, transient)
+        err = payload.get("error")
+        detail = (
+            err.get("message")
+            if isinstance(err, dict)
+            else payload.get("message") or payload.get("detail")
+        )
+        if isinstance(detail, str) and detail.strip():
+            base = status_error(response.status_code)
+            clean_detail = " ".join(detail.strip().split())[:220]
+            return ProviderError(
+                f"HTTP {response.status_code}: {clean_detail}", base.transient
+            )
+        return status_error(response.status_code)
 
     async def list_models(self) -> list[str]:
         models: list[str] = []
@@ -387,7 +407,8 @@ class HTTPProvider:
     ) -> tuple[str, Tool]:
         p = self.profile
         sys_prompt = runtime_system_prompt()
-        images = _TURN_IMAGES.get(())
+        key = (p.id, p.model)
+        images = () if key in _TEXT_ONLY_MODELS else _TURN_IMAGES.get(())
         last_user = max(
             (i for i, m in enumerate(messages) if m["role"] == "user"),
             default=-1,
@@ -626,31 +647,47 @@ class HTTPProvider:
     async def chat_stream(
         self, messages: list[Message], tools: list[Tool], *, limit: int | None = None
     ) -> AsyncIterator[Chunk]:
-        route, body = self.payload(messages, tools, limit or self.profile.max_tokens)
-        async with self.client.stream("POST", route, json=body) as response:
-            if response.status_code != 200:
-                raise await self._read_error(response)
-            lines = []
-            gemini_call_index = 0
-            async for line in response.aiter_lines():
-                if line.startswith("data:"):
-                    lines.append(line[5:].lstrip())
-                elif not line and lines:
-                    raw = "\n".join(lines)
-                    lines.clear()
-                    if raw == "[DONE]":
-                        yield Chunk("done")
-                        return
-                    try:
-                        chunks = self.decode(json.loads(raw))
-                    except (ValueError, LookupError, TypeError, AttributeError) as exc:
-                        raise ProviderError("Invalid provider stream event.") from exc
-                    for chunk in chunks:
-                        if self.profile.id == "gemini" and chunk.kind == "tool":
-                            # Gemini sends complete calls, and part indices restart each event.
-                            chunk.index = gemini_call_index
-                            gemini_call_index += 1
-                        yield chunk
-                        if chunk.kind == "done":
+        model_key = (self.profile.id, self.profile.model)
+        had_images = bool(
+            _TURN_IMAGES.get(()) and model_key not in _TEXT_ONLY_MODELS
+        )
+        for attempt in range(2):
+            route, body = self.payload(
+                messages, tools, limit or self.profile.max_tokens
+            )
+            async with self.client.stream("POST", route, json=body) as response:
+                if response.status_code != 200:
+                    err_body = await self._read_error_body(response)
+                    if (
+                        attempt == 0
+                        and had_images
+                        and response.status_code in {400, 415, 422}
+                    ):
+                        _TEXT_ONLY_MODELS.add(model_key)
+                        had_images = False
+                        continue
+                    raise await self._read_error(response, err_body)
+                lines = []
+                gemini_call_index = 0
+                async for line in response.aiter_lines():
+                    if line.startswith("data:"):
+                        lines.append(line[5:].lstrip())
+                    elif not line and lines:
+                        raw = "\n".join(lines)
+                        lines.clear()
+                        if raw == "[DONE]":
+                            yield Chunk("done")
                             return
-            raise ProviderError("Connection ended before the reply was complete.", True)
+                        try:
+                            chunks = self.decode(json.loads(raw))
+                        except (ValueError, LookupError, TypeError, AttributeError) as exc:
+                            raise ProviderError("Invalid provider stream event.") from exc
+                        for chunk in chunks:
+                            if self.profile.id == "gemini" and chunk.kind == "tool":
+                                # Gemini sends complete calls, and part indices restart each event.
+                                chunk.index = gemini_call_index
+                                gemini_call_index += 1
+                            yield chunk
+                            if chunk.kind == "done":
+                                return
+                raise ProviderError("Connection ended before the reply was complete.", True)

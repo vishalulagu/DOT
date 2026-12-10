@@ -14,6 +14,7 @@ from faster_whisper import vad as whisper_vad  # type: ignore[import-untyped]
 
 SAMPLE_RATE = 16000
 BLOCK_SAMPLES = 512  # 32 ms at 16 kHz
+MIC_STALL_TIMEOUT = 2.0
 
 
 class AudioUnavailable(RuntimeError):
@@ -188,6 +189,7 @@ class MicCapture:
             maxsize=128
         )
         self.loop: asyncio.AbstractEventLoop | None = None
+        self._last_read = 0.0
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
@@ -218,6 +220,7 @@ class MicCapture:
                 finished_callback=finished,
             )
             self.stream.start()
+            self._last_read = loop.time()
         except (sd.PortAudioError, OSError, ValueError) as exc:
             self.close()
             message = str(exc).lower()
@@ -241,11 +244,20 @@ class MicCapture:
             pass
 
     async def read(self) -> np.ndarray:
-        item = await self.queue.get()
+        if self.stream is None:
+            raise DeviceLost("Microphone stopped delivering audio.")
+        loop = asyncio.get_running_loop()
+        try:
+            # Keep one deadline even when callers poll in shorter intervals.
+            async with asyncio.timeout_at(self._last_read + MIC_STALL_TIMEOUT):
+                item = await self.queue.get()
+        except TimeoutError as exc:
+            raise DeviceLost("Microphone stopped delivering audio.") from exc
         if item is None:
             raise DeviceLost("Microphone disconnected.")
         if isinstance(item, BaseException):
             raise item
+        self._last_read = loop.time()
         return item
 
     def close(self) -> None:
@@ -340,36 +352,6 @@ def resample_pcm(samples: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarra
     ).astype(np.float32)
 
 
-def float32_to_pcm16(samples: np.ndarray) -> bytes:
-    """Convert mono float32 [-1.0, 1.0] samples to little-endian signed 16-bit PCM bytes."""
-    mono = np.asarray(samples, dtype=np.float32).reshape(-1)
-    if len(mono) == 0:
-        return b""
-    clipped = np.clip(mono, -1.0, 1.0)
-    return (clipped * 32767.0).astype("<i2").tobytes()
-
-
-def pcm16_to_float32(raw: bytes) -> np.ndarray:
-    """Convert little-endian signed 16-bit PCM bytes to mono float32 samples."""
-    even = len(raw) - (len(raw) % 2)
-    if even < 2:
-        return np.empty(0, dtype=np.float32)
-    return np.frombuffer(raw[:even], dtype="<i2").astype(np.float32) / 32768.0
-
-
-def activation_chime(sample_rate: int = 24000) -> np.ndarray:
-    """Generate a subtle two-note activation chime for wake-word feedback."""
-    n1 = int(sample_rate * 0.055)
-    n2 = int(sample_rate * 0.085)
-    t1 = np.arange(n1, dtype=np.float32) / sample_rate
-    t2 = np.arange(n2, dtype=np.float32) / sample_rate
-    env1 = np.sin(np.pi * t1 / (n1 / sample_rate)) ** 1.5
-    env2 = np.sin(np.pi * t2 / (n2 / sample_rate)) ** 1.5
-    tone1 = 0.14 * env1 * np.sin(2 * np.pi * 587.33 * t1)
-    tone2 = 0.16 * env2 * np.sin(2 * np.pi * 880.0 * t2)
-    return np.concatenate([tone1, tone2]).astype(np.float32)
-
-
 class StreamingAudioPlayer:
     """Gapless callback-driven audio player for real-time streaming PCM chunks."""
 
@@ -379,16 +361,11 @@ class StreamingAudioPlayer:
         device_name: str,
         cancel: asyncio.Event,
         on_amplitude: Callable[[float], None],
-        *,
-        latency: str = "high",
-        lead_ms: int = 120,
     ) -> None:
         self.sample_rate = sample_rate
         self.device_name = device_name
         self.cancel = cancel
         self.on_amplitude = on_amplitude
-        self.latency = latency
-        self.lead_ms = max(20, lead_ms)
         self._chunks: deque[tuple[np.ndarray, Callable[[], None] | None]] = deque()
         self._offset = 0
         self._ended = False
@@ -398,14 +375,6 @@ class StreamingAudioPlayer:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._latest_amp = 0.0
         self._has_pushed = False
-
-    @property
-    def current_amplitude(self) -> float:
-        return self._latest_amp
-
-    @property
-    def finished(self) -> bool:
-        return self._ended or self._done.is_set() or self._stream is None
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -452,7 +421,7 @@ class StreamingAudioPlayer:
                 channels=1,
                 dtype="float32",
                 device=dev_idx,
-                latency=self.latency,
+                latency="high",
                 callback=callback,
                 finished_callback=self._done.set,
             )
@@ -463,13 +432,6 @@ class StreamingAudioPlayer:
                 "Audio output device unavailable or disconnected."
             ) from exc
 
-    def clear(self) -> None:
-        """Drop any queued unplayed audio immediately (e.g., on barge-in)."""
-        with self._lock:
-            self._chunks.clear()
-            self._offset = 0
-            self._latest_amp = 0.0
-
     def push(self, samples: np.ndarray, on_started: Callable[[], None] | None = None) -> None:
         mono = np.asarray(samples, dtype=np.float32).reshape(-1)
         if len(mono) == 0 or self.cancel.is_set():
@@ -477,10 +439,7 @@ class StreamingAudioPlayer:
         with self._lock:
             if not self._has_pushed:
                 self._has_pushed = True
-                lead = np.zeros(
-                    int(self.sample_rate * (self.lead_ms / 1000.0)),
-                    dtype=np.float32,
-                )
+                lead = np.zeros(int(self.sample_rate * 0.04), dtype=np.float32)
                 self._chunks.append((lead, on_started))
                 self._chunks.append((mono, None))
             else:

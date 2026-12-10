@@ -94,6 +94,100 @@ async def test_ptt_release_transcribes_and_resets_mic(
     assert not states[-1]["listening"] and not states[-1]["pttActive"]
 
 
+@pytest.mark.asyncio
+async def test_mic_detects_stalled_driver_across_repeated_short_reads(monkeypatch) -> None:
+    monkeypatch.setattr(voice_audio.sd, "InputStream", Mock())
+    monkeypatch.setattr(voice_audio, "MIC_STALL_TIMEOUT", 0.08)
+    mic = voice_audio.MicCapture()
+    mic.start(asyncio.get_running_loop())
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(mic.read(), 0.01)
+        with pytest.raises(voice_audio.DeviceLost, match="stopped delivering"):
+            await asyncio.wait_for(mic.read(), 0.5)
+    finally:
+        mic.close()
+
+
+@pytest.mark.asyncio
+async def test_headset_listens_between_narrated_desktop_actions(
+    voice_bridge: VoiceBridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voice_bridge.providers.persist(voice=VoiceSettings(
+        input_device="Headset hands-free", output_device="Stereo",
+    ))
+    monkeypatch.setattr(voice_bridge, "refresh", lambda: None)
+    monkeypatch.setattr(voice_bridge, "_ensure_stt_ready", lambda: True)
+    monkeypatch.setattr(voice_bridge, "_prefer_elevenlabs", lambda: False)
+    monkeypatch.setattr(
+        voice_audio.whisper_vad, "get_vad_model",
+        lambda: lambda audio, num_samples: [float(audio[-1] > 0.05)],
+    )
+    opens: asyncio.Queue = asyncio.Queue()
+    attempts = 0
+
+    class Mic:
+        def __init__(self, device):
+            self.audio = asyncio.Queue()
+
+        def start(self, loop):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise voice_audio.AudioUnavailable("Device busy.")
+            opens.put_nowait(self)
+
+        async def read(self):
+            chunk = await self.audio.get()
+            if chunk is None:
+                raise voice_audio.DeviceLost()
+            return chunk
+
+        def close(self):
+            self.audio.put_nowait(None)
+
+    class Player:
+        def __init__(self, *args):
+            pass
+
+        def start(self, loop):
+            assert not voice_bridge._mic_unpaused.is_set()
+
+        def push(self, pcm, on_started):
+            on_started()
+
+        def finish(self):
+            pass
+
+        async def wait_finished(self):
+            return True
+
+    monkeypatch.setattr("dot.ui.voice_bridge.MicCapture", Mic)
+    monkeypatch.setattr("dot.ui.voice_bridge.StreamingAudioPlayer", Player)
+    loud = np.full(512, 0.12, dtype=np.float32)
+    monkeypatch.setattr("dot.ui.voice_bridge.synthesize", AsyncMock(return_value=(loud, 24000, "", "")))
+    monkeypatch.setattr(
+        "dot.ui.voice_bridge.transcribe",
+        AsyncMock(return_value=stt.TranscriptResult("next command", "en", 1.0)),
+    )
+    heard = asyncio.Queue()
+    voice_bridge.transcriptReady.connect(lambda text, lang: heard.put_nowait(text))
+    voice_bridge.toggleMic()
+    await asyncio.wait_for(opens.get(), 3)
+    await voice_bridge.announce_action("Opening the app.")
+    reopened = await asyncio.wait_for(opens.get(), 2)
+    assert voice_bridge.narrating
+    await asyncio.sleep(0.36)  # let the playback echo guard expire
+    for chunk in [loud] * 10 + [np.zeros_like(loud)] * 30:
+        reopened.audio.put_nowait(chunk)
+    assert await asyncio.wait_for(heard.get(), 2) == "next command"
+    voice_bridge.finish_narration()
+    await voice_bridge.speak_task
+    mic_task = voice_bridge.mic_task
+    voice_bridge.toggleMic()
+    await mic_task
+
+
 def test_utterance_tracker_and_wake_phrase() -> None:
     class FakeVad:
         def __init__(self) -> None:

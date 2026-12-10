@@ -194,10 +194,6 @@ function setModel(name) {
 }
 function submitCommand(text) {
   if (!text) return;
-  if (typeof liveActive !== "undefined" && liveActive && typeof voice !== "undefined" && voice) {
-    voice.sendLiveText(text);
-    return;
-  }
   cancelStream(); cancelLive(true); appendMessage("YOU",text);
   if (desktopCommand(text)) { setState("Thinking"); desktop.submit(text); return; }
   desktop.cancelTurn();
